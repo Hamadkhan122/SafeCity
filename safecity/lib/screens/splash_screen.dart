@@ -1,306 +1,295 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../widgets/brand_logo.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
-
   @override
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> {
-  Timer? _splashTimer;
+class _SplashScreenState extends State<SplashScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _motion;
+  Timer? _timer;
+  static const _navy = Color(0xFF031A39);
+  static const _blue = Color(0xFF24B3FF);
 
   @override
   void initState() {
     super.initState();
+    _motion = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    );
+    _timer = Timer(const Duration(milliseconds: 2100), _openApp);
+  }
 
-    _splashTimer = Timer(const Duration(seconds: 4), () {
-      if (!context.mounted) return;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _motion.stop();
+      _motion.value = 1;
+    } else {
+      _motion.forward();
+    }
+  }
 
-      final isLoggedIn = FirebaseAuth.instance.currentUser != null;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => isLoggedIn ? const HomeScreen() : const LoginScreen(),
-        ),
-      );
-    });
+  void _openApp() {
+    if (!mounted) return;
+    final signedIn = FirebaseAuth.instance.currentUser != null;
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder<void>(
+        transitionDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 300),
+        pageBuilder: (_, _, _) =>
+            signedIn ? const HomeScreen() : const LoginScreen(),
+        transitionsBuilder: (_, animation, _, child) =>
+            FadeTransition(opacity: animation, child: child),
+      ),
+    );
   }
 
   @override
   void dispose() {
-    _splashTimer?.cancel();
+    _timer?.cancel();
+    _motion.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
+  Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(
+    value: const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: _navy,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+    child: Scaffold(
+      backgroundColor: _navy,
       body: Stack(
+        fit: StackFit.expand,
         children: [
-          //----------------------------------------
-          // Background Gradient
-          //----------------------------------------
-          Container(
-            decoration: const BoxDecoration(
+          const DecoratedBox(
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-
-                colors: [
-                  Color(0xff031B4E),
-
-                  Color(0xff0A2E73),
-
-                  Color(0xff0F4BA8),
-                ],
+                colors: [Color(0xFF174C92), _navy, Color(0xFF041329)],
+                stops: [0, .47, 1],
               ),
             ),
           ),
-
-          //----------------------------------------
-          // Pakistan Map
-          //----------------------------------------
-          Positioned.fill(
-            child: Opacity(
-              opacity: .08,
-
-              child: Image.asset("assets/pakistan_map.png", fit: BoxFit.cover),
-            ),
-          ),
-
-          //----------------------------------------
-          // Top Glow
-          //----------------------------------------
-          Positioned(
-            top: -120,
-            right: -100,
-
-            child: Container(
-              height: 260,
-              width: 260,
-
-              decoration: BoxDecoration(
-                color: Colors.lightBlueAccent.withValues(alpha: .12),
-
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-
-          //----------------------------------------
-          // Bottom Glow
-          //----------------------------------------
-          Positioned(
-            bottom: -140,
-            left: -120,
-
-            child: Container(
-              height: 300,
-              width: 300,
-
-              decoration: BoxDecoration(
-                color: Colors.greenAccent.withValues(alpha: .08),
-
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-
-          //----------------------------------------
-          // Main Content
-          //----------------------------------------
           SafeArea(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 30),
-
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-
-                  children: [
-                    //----------------------------------
-                    // Logo Card
-                    //----------------------------------
-                    Container(
-                      height: 180,
-
-                      width: 180,
-
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: .12),
-
-                        borderRadius: BorderRadius.circular(40),
-
-                        border: Border.all(color: Colors.white24, width: 1.5),
-
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: .25),
-
-                            blurRadius: 30,
-
-                            offset: const Offset(0, 20),
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final width = bounds.maxWidth.clamp(0.0, 520.0).toDouble();
+                return Center(
+                  child: SizedBox(
+                    width: width,
+                    child: SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: bounds.maxHeight,
+                        ),
+                        child: IntrinsicHeight(
+                          child: Column(
+                            children: [
+                              const Spacer(flex: 2),
+                              FadeTransition(
+                                opacity: CurvedAnimation(
+                                  parent: _motion,
+                                  curve: const Interval(
+                                    0,
+                                    .45,
+                                    curve: Curves.easeOut,
+                                  ),
+                                ),
+                                child: SizedBox.square(
+                                  dimension: width * .62,
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Positioned.fill(
+                                        child: CustomPaint(
+                                          painter: _Radar(_motion),
+                                        ),
+                                      ),
+                                      BrandLogo(size: width * .40),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 16),
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: [
+                                      TextSpan(
+                                        text: 'Safe',
+                                        style: TextStyle(color: Colors.white),
+                                      ),
+                                      TextSpan(
+                                        text: 'City',
+                                        style: TextStyle(color: _blue),
+                                      ),
+                                    ],
+                                  ),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 48,
+                                    height: 1.05,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -2,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 16),
+                                child: Text(
+                                  'Protect • Report • Respond',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Color(0xFFC4DBF3),
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              RepaintBoundary(
+                                child: AspectRatio(
+                                  aspectRatio: 928 / 490,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      Image.asset(
+                                        'assets/branding/city_map.png',
+                                        fit: BoxFit.fill,
+                                        excludeFromSemantics: true,
+                                      ),
+                                      CustomPaint(
+                                        painter: _LocationPulse(_motion),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 32,
+                                ),
+                                child: AnimatedBuilder(
+                                  animation: _motion,
+                                  builder: (_, _) => SizedBox(
+                                    width: 150,
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: LinearProgressIndicator(
+                                        value: _motion.value,
+                                        minHeight: 5,
+                                        color: _blue,
+                                        backgroundColor: const Color(
+                                          0xFF294768,
+                                        ),
+                                        semanticsLabel: 'Opening SafeCity',
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              const Text(
+                                'Opening SafeCity…',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Color(0xFFE0EDFF),
+                                  fontSize: 14,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Image.asset(
+                                'assets/branding/skyline.png',
+                                width: width,
+                                height: width * .19,
+                                fit: BoxFit.cover,
+                                excludeFromSemantics: true,
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-
-                      child: Padding(
-                        padding: const EdgeInsets.all(22),
-
-                        child: Image.asset(
-                          "assets/logo.png",
-
-                          fit: BoxFit.contain,
                         ),
                       ),
                     ),
-
-                    const SizedBox(height: 35),
-
-                    //----------------------------------
-                    // Title
-                    //----------------------------------
-                    const Text(
-                      "SAFECITY",
-
-                      style: TextStyle(
-                        color: Colors.white,
-
-                        fontSize: 42,
-
-                        letterSpacing: 4,
-
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    //----------------------------------
-                    // Tagline
-                    //----------------------------------
-                    const Text(
-                      "Protect • Report • Respond",
-
-                      style: TextStyle(
-                        color: Color(0xff7BE495),
-
-                        fontSize: 18,
-
-                        letterSpacing: 1.2,
-
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-
-                    const SizedBox(height: 10),
-
-                    const Text(
-                      "Building Safer Communities Through Technology",
-
-                      textAlign: TextAlign.center,
-
-                      style: TextStyle(
-                        color: Colors.white70,
-
-                        fontSize: 15,
-
-                        height: 1.5,
-                      ),
-                    ),
-
-                    const SizedBox(height: 55),
-
-                    //----------------------------------
-                    // Loading
-                    //----------------------------------
-                    SizedBox(
-                      width: 45,
-
-                      height: 45,
-
-                      child: CircularProgressIndicator(
-                        strokeWidth: 3,
-
-                        color: Colors.greenAccent.shade400,
-                      ),
-                    ),
-
-                    const SizedBox(height: 18),
-
-                    const Text(
-                      "Initializing Secure Services...",
-
-                      style: TextStyle(color: Colors.white70, fontSize: 15),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          //----------------------------------------
-          // Bottom Skyline
-          //----------------------------------------
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-
-            child: Container(
-              height: 140,
-
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-
-                  end: Alignment.topCenter,
-
-                  colors: [
-                    Colors.black.withValues(alpha: .55),
-
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          //----------------------------------------
-          // Bottom Text
-          //----------------------------------------
-          const Positioned(
-            bottom: 28,
-
-            left: 0,
-            right: 0,
-
-            child: Column(
-              children: [
-                Text(
-                  "Powered by Firebase",
-
-                  style: TextStyle(
-                    color: Colors.white70,
-
-                    fontWeight: FontWeight.w600,
                   ),
-                ),
-
-                SizedBox(height: 6),
-
-                Text("Version 1.0.0", style: TextStyle(color: Colors.white38)),
-              ],
+                );
+              },
             ),
           ),
         ],
       ),
+    ),
+  );
+}
+
+class _Radar extends CustomPainter {
+  _Radar(this.motion) : super(repaint: motion);
+  final Animation<double> motion;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.shortestSide / 2;
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = const Color(0xFF268CF0).withValues(alpha: .26);
+    for (final f in [.64, .81, .98]) {
+      canvas.drawCircle(center, radius * f, paint);
+    }
+    canvas.drawCircle(
+      center,
+      radius * (.62 + .36 * motion.value),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = const Color(
+          0xFF24B3FF,
+        ).withValues(alpha: .32 * (1 - motion.value)),
     );
   }
+
+  @override
+  bool shouldRepaint(covariant _Radar oldDelegate) =>
+      oldDelegate.motion != motion;
+}
+
+class _LocationPulse extends CustomPainter {
+  _LocationPulse(this.motion) : super(repaint: motion);
+  final Animation<double> motion;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width * .5, size.height * .48);
+    final radius = size.width * (.035 + .08 * motion.value);
+    canvas.drawOval(
+      Rect.fromCenter(center: center, width: radius * 2, height: radius),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = const Color(
+          0xFF55DCFF,
+        ).withValues(alpha: .8 * (1 - motion.value)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LocationPulse oldDelegate) =>
+      oldDelegate.motion != motion;
 }

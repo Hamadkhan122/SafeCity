@@ -55,3 +55,4 @@ flutter:
     - assets/icons/
     - assets/map_styles/night_style.json
     - assets/models/
+    - assets/branding/
