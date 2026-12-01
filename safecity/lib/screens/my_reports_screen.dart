@@ -155,13 +155,15 @@ class MyReportsScreen extends StatelessWidget {
                     final description = data["description"]?.toString() ?? "";
                     final rawStatus = data["status"]?.toString() ?? "Pending";
                     // AIVE "Suspicious" is shown to the user as "Rejected".
-                    final status =
-                        rawStatus == "Suspicious" ? "Rejected" : rawStatus;
+                    final status = rawStatus == "Suspicious"
+                        ? "Rejected"
+                        : rawStatus;
                     final address = data["address"]?.toString() ?? "";
                     final reportId = data["reportId"]?.toString() ?? "";
                     final createdAt = data["createdAt"] as Timestamp?;
 
-                    final icon = categoryIcons[category] ?? Icons.report_problem;
+                    final icon =
+                        categoryIcons[category] ?? Icons.report_problem;
                     final color = categoryColors[category] ?? Colors.blueGrey;
 
                     return GestureDetector(
@@ -176,114 +178,119 @@ class MyReportsScreen extends StatelessWidget {
                         ),
                       ),
                       child: Container(
-                      margin: const EdgeInsets.only(bottom: 14),
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(.08),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white24),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: color.withOpacity(.2),
-                                  borderRadius: BorderRadius.circular(14),
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: .08),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: color.withValues(alpha: .2),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Icon(icon, color: color),
                                 ),
-                                child: Icon(icon, color: color),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      category,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                    ),
-                                    if (reportId.isNotEmpty)
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
                                       Text(
-                                        "#$reportId",
+                                        category,
                                         style: const TextStyle(
-                                          color: Colors.white38,
-                                          fontSize: 11,
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
                                         ),
                                       ),
-                                  ],
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: statusColor(status).withOpacity(.15),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(color: statusColor(status)),
-                                ),
-                                child: Text(
-                                  status,
-                                  style: TextStyle(
-                                    color: statusColor(status),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
+                                      if (reportId.isNotEmpty)
+                                        Text(
+                                          "#$reportId",
+                                          style: const TextStyle(
+                                            color: Colors.white38,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          if (description.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            Text(
-                              description,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white70),
-                            ),
-                          ],
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              if (address.isNotEmpty) ...[
-                                const Icon(
-                                  Icons.location_on,
-                                  color: Colors.white38,
-                                  size: 14,
-                                ),
-                                const SizedBox(width: 4),
-                                Expanded(
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: statusColor(
+                                      status,
+                                    ).withValues(alpha: .15),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: statusColor(status),
+                                    ),
+                                  ),
                                   child: Text(
-                                    address,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white38,
-                                      fontSize: 12,
+                                    status,
+                                    style: TextStyle(
+                                      color: statusColor(status),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
                                 ),
-                              ] else
-                                const Spacer(),
+                              ],
+                            ),
+                            if (description.isNotEmpty) ...[
+                              const SizedBox(height: 12),
                               Text(
-                                formatTimestamp(createdAt),
-                                style: const TextStyle(
-                                  color: Colors.white38,
-                                  fontSize: 12,
-                                ),
+                                description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white70),
                               ),
                             ],
-                          ),
-                        ],
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                if (address.isNotEmpty) ...[
+                                  const Icon(
+                                    Icons.location_on,
+                                    color: Colors.white38,
+                                    size: 14,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      address,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white38,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ] else
+                                  const Spacer(),
+                                Text(
+                                  formatTimestamp(createdAt),
+                                  style: const TextStyle(
+                                    color: Colors.white38,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
                     );
                   },
                 );

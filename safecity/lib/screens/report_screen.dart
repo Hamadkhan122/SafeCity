@@ -191,8 +191,7 @@ class _ReportScreenState extends State<ReportScreen> {
 
   Future<void> _loadStanding() async {
     try {
-      final s =
-          await ReportStrikeService().standing(auth.currentUser?.uid);
+      final s = await ReportStrikeService().standing(auth.currentUser?.uid);
       if (mounted) setState(() => _standing = s);
     } catch (e) {
       debugPrint("Standing check failed: $e");
@@ -290,7 +289,8 @@ class _ReportScreenState extends State<ReportScreen> {
     if (image == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text("Please capture a live photo of the incident.")),
+          content: Text("Please capture a live photo of the incident."),
+        ),
       );
       return;
     }
@@ -327,8 +327,10 @@ class _ReportScreenState extends State<ReportScreen> {
       String imageUrl = "";
       if (image != null) {
         try {
-          imageUrl =
-              await CloudinaryService.uploadReportImage(image!, reportId);
+          imageUrl = await CloudinaryService.uploadReportImage(
+            image!,
+            reportId,
+          );
         } catch (e) {
           debugPrint("Image upload failed: $e");
         }
@@ -451,115 +453,122 @@ class _ReportScreenState extends State<ReportScreen> {
           ),
           content: SingleChildScrollView(
             child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                aive.isPublic
-                    ? "Thank you. Your report has been received.\n\nNearby users will be notified."
-                    : "Your report has been received but was flagged by AI verification and will not be shown publicly.",
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                "AI Verification: ${aive.status == AiveStatus.suspicious ? "Rejected" : aive.status} "
-                "(${(aive.confidence * 100).round()}/100 points)",
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: aive.status == AiveStatus.verified
-                      ? Colors.green
-                      : aive.status == AiveStatus.suspicious
-                          ? Colors.red
-                          : Colors.grey,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  aive.isPublic
+                      ? "Thank you. Your report has been received.\n\nNearby users will be notified."
+                      : "Your report has been received but was flagged by AI verification and will not be shown publicly.",
+                  textAlign: TextAlign.center,
                 ),
-              ),
-              if (ReportStrikeService.strikeFromFlags(aive.flags) != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.red.shade200),
+                const SizedBox(height: 12),
+                Text(
+                  "AI Verification: ${aive.status == AiveStatus.suspicious ? "Rejected" : aive.status} "
+                  "(${(aive.confidence * 100).round()}/100 points)",
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: aive.status == AiveStatus.verified
+                        ? Colors.green
+                        : aive.status == AiveStatus.suspicious
+                        ? Colors.red
+                        : Colors.grey,
                   ),
-                  child: Text(
-                    "⚠ False-report warning "
-                    "${_standing?.count ?? 1}/${ReportStrikeService.restrictAt}: "
-                    "${StrikeReason.label(ReportStrikeService.strikeFromFlags(aive.flags)!)}"
-                    "${_standing?.isRestricted == true ? "\nReporting is now restricted." : ""}",
-                    style: TextStyle(
+                ),
+                if (ReportStrikeService.strikeFromFlags(aive.flags) !=
+                    null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Text(
+                      "⚠ False-report warning "
+                      "${_standing?.count ?? 1}/${ReportStrikeService.restrictAt}: "
+                      "${StrikeReason.label(ReportStrikeService.strikeFromFlags(aive.flags)!)}"
+                      "${_standing?.isRestricted == true ? "\nReporting is now restricted." : ""}",
+                      style: TextStyle(
                         color: Colors.red.shade800,
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w600),
-                    textAlign: TextAlign.center,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
                   ),
-                ),
-              ],
-              if (aive.checks.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                if (!aive.isVerified)
-                  Text(
-                    "Rejected because: "
-                    "${aive.failedChecks.map((c) => c.name).join(", ")}",
-                    style: const TextStyle(
+                ],
+                if (aive.checks.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  if (!aive.isVerified)
+                    Text(
+                      "Rejected because: "
+                      "${aive.failedChecks.map((c) => c.name).join(", ")}",
+                      style: const TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: Colors.red),
-                    textAlign: TextAlign.center,
-                  ),
-                const SizedBox(height: 6),
-                // Every check with pass / fail and the reason
-                for (final c in aive.checks)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          c.passed ? Icons.check_circle : Icons.cancel,
-                          size: 16,
-                          color: c.passed ? Colors.green : Colors.red,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            "${c.title}: ${c.detail}",
-                            style: TextStyle(
+                        color: Colors.red,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  const SizedBox(height: 6),
+                  // Every check with pass / fail and the reason
+                  for (final c in aive.checks)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            c.passed ? Icons.check_circle : Icons.cancel,
+                            size: 16,
+                            color: c.passed ? Colors.green : Colors.red,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              "${c.title}: ${c.detail}",
+                              style: TextStyle(
                                 fontSize: 12,
                                 color: c.passed
                                     ? Colors.black54
-                                    : Colors.red.shade700),
+                                    : Colors.red.shade700,
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
+                    ),
+                ] else if (aive.flags.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  ...aive.flags.map(
+                    (f) => Text(
+                      "• $f",
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.black54,
+                      ),
+                      textAlign: TextAlign.center,
                     ),
                   ),
-              ] else if (aive.flags.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                ...aive.flags.map(
-                  (f) => Text(
-                    "• $f",
-                    style: const TextStyle(fontSize: 12, color: Colors.black54),
-                    textAlign: TextAlign.center,
+                ],
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    "Report ID: #$reportId",
+                    style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
               ],
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade100,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  "Report ID: #$reportId",
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
+            ),
           ),
           actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
@@ -639,12 +648,12 @@ class _ReportScreenState extends State<ReportScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (Navigator.of(context).canPop())
-          IconButton(
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(),
-          ),
+            IconButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+            ),
           const SizedBox(height: 10),
           Row(
             children: const [
@@ -718,7 +727,7 @@ class _ReportScreenState extends State<ReportScreen> {
           Text(
             "STEP $done of $total",
             style: TextStyle(
-              color: Colors.white.withOpacity(0.8),
+              color: Colors.white.withValues(alpha: 0.8),
               fontWeight: FontWeight.bold,
               fontSize: 12,
             ),
@@ -761,7 +770,10 @@ class _ReportScreenState extends State<ReportScreen> {
         const SizedBox(width: 4),
         Text(
           label,
-          style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 12),
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.8),
+            fontSize: 12,
+          ),
         ),
       ],
     );
@@ -848,7 +860,7 @@ class _ReportScreenState extends State<ReportScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.06),
+        color: Colors.white.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: Colors.white24),
       ),
@@ -873,7 +885,7 @@ class _ReportScreenState extends State<ReportScreen> {
               hintText: "Type details...",
               hintStyle: const TextStyle(color: Colors.white38),
               filled: true,
-              fillColor: Colors.white.withOpacity(0.05),
+              fillColor: Colors.white.withValues(alpha: 0.05),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
                 borderSide: BorderSide.none,
@@ -951,7 +963,7 @@ class _ReportScreenState extends State<ReportScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(.06),
+        color: Colors.white.withValues(alpha: .06),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: Colors.white24),
       ),
@@ -1104,7 +1116,7 @@ class _ReportScreenState extends State<ReportScreen> {
         height: 220,
         width: double.infinity,
         decoration: BoxDecoration(
-          color: Colors.white.withOpacity(.08),
+          color: Colors.white.withValues(alpha: .08),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: Colors.white24),
         ),
@@ -1145,16 +1157,19 @@ class _ReportScreenState extends State<ReportScreen> {
     String text;
     if (restricted) {
       final u = st!.restrictedUntil!;
-      text = "Reporting restricted until ${u.day}/${u.month}/${u.year} - "
+      text =
+          "Reporting restricted until ${u.day}/${u.month}/${u.year} - "
           "$warnings false-report warnings in the last 30 days. "
           "Tap to see the evidence.";
     } else if (warnings > 0) {
-      text = "You have $warnings/${ReportStrikeService.restrictAt} "
+      text =
+          "You have $warnings/${ReportStrikeService.restrictAt} "
           "false-report warnings (last 30 days). At "
           "${ReportStrikeService.restrictAt} reporting is blocked for 7 days. "
           "Tap to see details.";
     } else {
-      text = "Submitting false information may result in account "
+      text =
+          "Submitting false information may result in account "
           "restrictions. Only report genuine incidents.";
     }
 
@@ -1170,12 +1185,13 @@ class _ReportScreenState extends State<ReportScreen> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(restricted ? Icons.block : Icons.warning_amber_rounded,
-                color: color),
+            Icon(
+              restricted ? Icons.block : Icons.warning_amber_rounded,
+              color: color,
+            ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(text,
-                  style: TextStyle(color: color, fontSize: 12.5)),
+              child: Text(text, style: TextStyle(color: color, fontSize: 12.5)),
             ),
             if (warnings > 0) Icon(Icons.chevron_right, color: color),
           ],
@@ -1194,7 +1210,8 @@ class _ReportScreenState extends State<ReportScreen> {
       isScrollControlled: true,
       backgroundColor: const Color(0xff0E2A6B),
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (_) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.6,
@@ -1206,12 +1223,13 @@ class _ReportScreenState extends State<ReportScreen> {
             Text(
               st.isRestricted
                   ? "Reporting restricted until "
-                      "${st.restrictedUntil!.day}/${st.restrictedUntil!.month}/${st.restrictedUntil!.year}"
+                        "${st.restrictedUntil!.day}/${st.restrictedUntil!.month}/${st.restrictedUntil!.year}"
                   : "False-report warnings: ${st.count}/${ReportStrikeService.restrictAt}",
               style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold),
+                color: Colors.white,
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 6),
             const Text(
@@ -1236,38 +1254,53 @@ class _ReportScreenState extends State<ReportScreen> {
                     if (s.imageUrl.isNotEmpty)
                       ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: Image.network(s.imageUrl,
-                            width: 64,
-                            height: 64,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const SizedBox(width: 64, height: 64)),
+                        child: Image.network(
+                          s.imageUrl,
+                          width: 64,
+                          height: 64,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) =>
+                              const SizedBox(width: 64, height: 64),
+                        ),
                       ),
                     if (s.imageUrl.isNotEmpty) const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text("#${s.reportId} · ${s.category}",
-                              style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold)),
                           Text(
-                              "${s.at.day}/${s.at.month}/${s.at.year} "
-                              "${s.at.hour.toString().padLeft(2, '0')}:"
-                              "${s.at.minute.toString().padLeft(2, '0')}",
-                              style: const TextStyle(
-                                  color: Colors.white54, fontSize: 11)),
+                            "#${s.reportId} · ${s.category}",
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            "${s.at.day}/${s.at.month}/${s.at.year} "
+                            "${s.at.hour.toString().padLeft(2, '0')}:"
+                            "${s.at.minute.toString().padLeft(2, '0')}",
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 11,
+                            ),
+                          ),
                           const SizedBox(height: 4),
-                          Text(StrikeReason.label(s.reason),
-                              style: const TextStyle(
-                                  color: Colors.redAccent,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 12.5)),
+                          Text(
+                            StrikeReason.label(s.reason),
+                            style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12.5,
+                            ),
+                          ),
                           for (final e in s.evidence)
-                            Text("• $e",
-                                style: const TextStyle(
-                                    color: Colors.white60, fontSize: 11)),
+                            Text(
+                              "• $e",
+                              style: const TextStyle(
+                                color: Colors.white60,
+                                fontSize: 11,
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -1323,7 +1356,10 @@ class _ReportScreenState extends State<ReportScreen> {
           Text(
             "Submitting report · step ${step + 1} of $total",
             style: const TextStyle(
-                color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 15,
+            ),
           ),
           const SizedBox(height: 10),
           TweenAnimationBuilder<double>(
@@ -1350,23 +1386,33 @@ class _ReportScreenState extends State<ReportScreen> {
                     width: 20,
                     height: 20,
                     child: i < step
-                        ? const Icon(Icons.check_circle,
-                            color: Color(0xff66BB6A), size: 20)
+                        ? const Icon(
+                            Icons.check_circle,
+                            color: Color(0xff66BB6A),
+                            size: 20,
+                          )
                         : i == step
-                            ? const Padding(
-                                padding: EdgeInsets.all(2),
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2.5, color: Colors.white),
-                              )
-                            : const Icon(Icons.radio_button_unchecked,
-                                color: Colors.white38, size: 20),
+                        ? const Padding(
+                            padding: EdgeInsets.all(2),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.radio_button_unchecked,
+                            color: Colors.white38,
+                            size: 20,
+                          ),
                   ),
                   const SizedBox(width: 10),
                   Text(
                     _loadingMessages[i],
                     style: TextStyle(
                       color: i <= step ? Colors.white : Colors.white54,
-                      fontWeight: i == step ? FontWeight.bold : FontWeight.normal,
+                      fontWeight: i == step
+                          ? FontWeight.bold
+                          : FontWeight.normal,
                     ),
                   ),
                 ],
@@ -1376,7 +1422,6 @@ class _ReportScreenState extends State<ReportScreen> {
       ),
     );
   }
-
 
   Widget _buildTips() {
     const tips = [
@@ -1390,7 +1435,7 @@ class _ReportScreenState extends State<ReportScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.05),
+        color: Colors.white.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(

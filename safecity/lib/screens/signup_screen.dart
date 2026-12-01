@@ -240,7 +240,7 @@ class _SignupScreenState extends State<SignupScreen> {
                       padding: const EdgeInsets.all(22),
 
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(.12),
+                        color: Colors.white.withValues(alpha: .12),
 
                         borderRadius: BorderRadius.circular(30),
 
@@ -530,7 +530,8 @@ class _SignupScreenState extends State<SignupScreen> {
                                         "phone": phoneController.text.trim(),
 
                                         "phoneKey": SosChatService.phoneKey(
-                                            phoneController.text.trim()),
+                                          phoneController.text.trim(),
+                                        ),
 
                                         "createdAt": Timestamp.now(),
                                       });

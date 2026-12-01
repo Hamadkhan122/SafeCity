@@ -63,13 +63,24 @@ class _RiskLevel {
   final double pulseSpeed;
   final double pulseStrength;
   const _RiskLevel(
-      this.label, this.range, this.color, this.pulseSpeed, this.pulseStrength);
+    this.label,
+    this.range,
+    this.color,
+    this.pulseSpeed,
+    this.pulseStrength,
+  );
 }
 
 // range = zone safety score (0-100, higher = safer)
 const _low = _RiskLevel("Low", "85–100", Color(0xff66BB6A), 0.6, 0.35);
 const _medium = _RiskLevel("Medium", "70–84", Color(0xffFBC02D), 0.8, 0.5);
-const _mediumHigh = _RiskLevel("Med-high", "40–69", Color(0xffFF8F00), 1.0, 0.65);
+const _mediumHigh = _RiskLevel(
+  "Med-high",
+  "40–69",
+  Color(0xffFF8F00),
+  1.0,
+  0.65,
+);
 const _high = _RiskLevel("High", "0–39", Color(0xffD32F2F), 1.4, 0.85);
 const _levels = [_low, _medium, _mediumHigh, _high];
 
@@ -141,7 +152,7 @@ class HeatmapScreen extends StatefulWidget {
 class _HeatmapScreenState extends State<HeatmapScreen>
     with SingleTickerProviderStateMixin {
   // Fixed zone size (~1.1 km) so zones don't change while zooming.
-  static const double _zoneSize = 0.01;
+  // static const double _zoneSize = 0.01;
   static const double _zoneRadius = 450; // metres
 
   final FirebaseFirestore firestore = FirebaseFirestore.instance;
@@ -214,8 +225,9 @@ class _HeatmapScreenState extends State<HeatmapScreen>
   // ---------------------------------------------------------------
   Future<void> _loadMapStyle() async {
     try {
-      final style =
-          await rootBundle.loadString("assets/map_styles/night_style.json");
+      final style = await rootBundle.loadString(
+        "assets/map_styles/night_style.json",
+      );
       if (mounted) setState(() => _mapStyle = style);
     } catch (e) {
       debugPrint("heatmap style error: $e");
@@ -226,12 +238,17 @@ class _HeatmapScreenState extends State<HeatmapScreen>
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return;
       LocationPermission p = await Geolocator.checkPermission();
-      if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
-      if (p == LocationPermission.denied || p == LocationPermission.deniedForever) {
+      if (p == LocationPermission.denied) {
+        p = await Geolocator.requestPermission();
+      }
+      if (p == LocationPermission.denied ||
+          p == LocationPermission.deniedForever) {
         return;
       }
       _myPosition = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
       );
       if (mounted) setState(() {});
     } catch (e) {
@@ -240,27 +257,30 @@ class _HeatmapScreenState extends State<HeatmapScreen>
   }
 
   void _listenIncidents() {
-    _incidentSub = firestore.collection("reports").snapshots().listen(
-      (snapshot) {
-        _allReports = [];
-        for (final doc in snapshot.docs) {
-          final d = doc.data();
-          if (d["latitude"] == null || d["longitude"] == null) continue;
-          if (!SafetyScoreService.isPublicReport(d)) continue;
-          _allReports.add({...d, "_id": doc.id});
-        }
-        _rebuildZones();
-        if (mounted) setState(() => loading = false);
-        if (!_didInitialFit && _zones.isNotEmpty) {
-          _didInitialFit = true;
-          _fitToZones();
-        }
-      },
-      onError: (e) {
-        debugPrint("Heatmap incident stream error: $e");
-        if (mounted) setState(() => loading = false);
-      },
-    );
+    _incidentSub = firestore
+        .collection("reports")
+        .snapshots()
+        .listen(
+          (snapshot) {
+            _allReports = [];
+            for (final doc in snapshot.docs) {
+              final d = doc.data();
+              if (d["latitude"] == null || d["longitude"] == null) continue;
+              if (!SafetyScoreService.isPublicReport(d)) continue;
+              _allReports.add({...d, "_id": doc.id});
+            }
+            _rebuildZones();
+            if (mounted) setState(() => loading = false);
+            if (!_didInitialFit && _zones.isNotEmpty) {
+              _didInitialFit = true;
+              _fitToZones();
+            }
+          },
+          onError: (e) {
+            debugPrint("Heatmap incident stream error: $e");
+            if (mounted) setState(() => loading = false);
+          },
+        );
   }
 
   List<Map<String, dynamic>> get _filteredReports => selectedFilter == "All"
@@ -280,10 +300,11 @@ class _HeatmapScreenState extends State<HeatmapScreen>
     final order = List<int>.generate(reports.length, (i) => i)
       ..sort((a, b) {
         double w(int k) => SafetyScoreService.incidentRisk(
-            incidents[k].category,
-            incidents[k].createdAt,
-            SafetyScoreService.trustFor(incidents[k].status),
-            now);
+          incidents[k].category,
+          incidents[k].createdAt,
+          SafetyScoreService.trustFor(incidents[k].status),
+          now,
+        );
         return w(b).compareTo(w(a));
       });
 
@@ -295,10 +316,11 @@ class _HeatmapScreenState extends State<HeatmapScreen>
       for (final k in order) {
         if (assigned[k]) continue;
         if (SafetyScoreService.distanceMeters(
-                incidents[seed].latitude,
-                incidents[seed].longitude,
-                incidents[k].latitude,
-                incidents[k].longitude) <=
+              incidents[seed].latitude,
+              incidents[seed].longitude,
+              incidents[k].latitude,
+              incidents[k].longitude,
+            ) <=
             _clusterMeters) {
           assigned[k] = true;
           members.add(k);
@@ -337,18 +359,21 @@ class _HeatmapScreenState extends State<HeatmapScreen>
           ..sort((a, b) => b.value.compareTo(a.value));
         name = best.first.key;
       } else {
-        name = "Area ${center.latitude.toStringAsFixed(3)}, "
+        name =
+            "Area ${center.latitude.toStringAsFixed(3)}, "
             "${center.longitude.toStringAsFixed(3)}";
       }
-      zones.add(_Zone(
-        key: (reports[seed]["_id"] ?? "$seed").toString(),
-        center: center,
-        reports: [for (final k in members) reports[k]],
-        level: level,
-        score: score,
-        name: name,
-        categoryCounts: cats,
-      ));
+      zones.add(
+        _Zone(
+          key: (reports[seed]["_id"] ?? "$seed").toString(),
+          center: center,
+          reports: [for (final k in members) reports[k]],
+          level: level,
+          score: score,
+          name: name,
+          categoryCounts: cats,
+        ),
+      );
     }
 
     zones.sort((a, b) => a.score.compareTo(b.score)); // highest risk first
@@ -366,7 +391,8 @@ class _HeatmapScreenState extends State<HeatmapScreen>
     if (mapController == null || _zones.isEmpty) return;
     if (_zones.length == 1) {
       mapController!.animateCamera(
-          CameraUpdate.newLatLngZoom(_zones.first.center, 14.5));
+        CameraUpdate.newLatLngZoom(_zones.first.center, 14.5),
+      );
       return;
     }
     double minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
@@ -431,30 +457,35 @@ class _HeatmapScreenState extends State<HeatmapScreen>
       final eased = Curves.easeOut.transform(phase);
       final strength = z.level.pulseStrength * (selected ? 1.6 : 1.0);
 
-      circles.add(Circle(
-        circleId: CircleId("pulse_${z.key}"),
-        center: z.center,
-        radius: _zoneRadius * (1 + strength * 1.5 * eased),
-        fillColor: z.level.color.withValues(alpha: 0.35 * (1 - eased)),
-        strokeColor: (selected ? Colors.white : z.level.color)
-            .withValues(alpha: 0.7 * (1 - eased)),
-        strokeWidth: selected ? 3 : 1,
-        zIndex: 1,
-      ));
-      circles.add(Circle(
-        circleId: CircleId("core_${z.key}"),
-        center: z.center,
-        radius: _zoneRadius,
-        fillColor: z.level.color.withValues(alpha: selected ? 0.75 : 0.55),
-        strokeColor: selected ? Colors.white : z.level.color,
-        strokeWidth: selected ? 4 : 2,
-        zIndex: 2,
-        consumeTapEvents: true,
-        onTap: () {
-          _selectZone(z);
-          _showZoneDetails(z);
-        },
-      ));
+      circles.add(
+        Circle(
+          circleId: CircleId("pulse_${z.key}"),
+          center: z.center,
+          radius: _zoneRadius * (1 + strength * 1.5 * eased),
+          fillColor: z.level.color.withValues(alpha: 0.35 * (1 - eased)),
+          strokeColor: (selected ? Colors.white : z.level.color).withValues(
+            alpha: 0.7 * (1 - eased),
+          ),
+          strokeWidth: selected ? 3 : 1,
+          zIndex: 1,
+        ),
+      );
+      circles.add(
+        Circle(
+          circleId: CircleId("core_${z.key}"),
+          center: z.center,
+          radius: _zoneRadius,
+          fillColor: z.level.color.withValues(alpha: selected ? 0.75 : 0.55),
+          strokeColor: selected ? Colors.white : z.level.color,
+          strokeWidth: selected ? 4 : 2,
+          zIndex: 2,
+          consumeTapEvents: true,
+          onTap: () {
+            _selectZone(z);
+            _showZoneDetails(z);
+          },
+        ),
+      );
     }
 
     setState(() => heatCircles = circles);
@@ -507,7 +538,10 @@ class _HeatmapScreenState extends State<HeatmapScreen>
           if (showEmpty)
             Center(
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 12,
+                ),
                 decoration: BoxDecoration(
                   color: _card.withValues(alpha: 0.95),
                   borderRadius: BorderRadius.circular(14),
@@ -517,13 +551,15 @@ class _HeatmapScreenState extends State<HeatmapScreen>
                   _allReports.isEmpty
                       ? "No incident data available."
                       : _majorOnly
-                          ? (selectedFilter == "All"
-                              ? "No major risk zones right now.\nTap \"Major only\" to see all zones."
-                              : "No major $selectedFilter zones right now.")
-                          : "No $selectedFilter reports yet.",
+                      ? (selectedFilter == "All"
+                            ? "No major risk zones right now.\nTap \"Major only\" to see all zones."
+                            : "No major $selectedFilter zones right now.")
+                      : "No $selectedFilter reports yet.",
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.w600),
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -606,10 +642,12 @@ class _HeatmapScreenState extends State<HeatmapScreen>
                   tooltip: "My location",
                   onPressed: () {
                     if (_myPosition == null) return;
-                    mapController?.animateCamera(CameraUpdate.newLatLngZoom(
-                      LatLng(_myPosition!.latitude, _myPosition!.longitude),
-                      14,
-                    ));
+                    mapController?.animateCamera(
+                      CameraUpdate.newLatLngZoom(
+                        LatLng(_myPosition!.latitude, _myPosition!.longitude),
+                        14,
+                      ),
+                    );
                   },
                   child: const Icon(Icons.my_location, color: Colors.white),
                 ),
@@ -636,7 +674,8 @@ class _HeatmapScreenState extends State<HeatmapScreen>
               child: PageView.builder(
                 controller: _pageController,
                 itemCount: _zones.length,
-                onPageChanged: (i) => _selectZone(_zones[i], fromCarousel: true),
+                onPageChanged: (i) =>
+                    _selectZone(_zones[i], fromCarousel: true),
                 itemBuilder: (_, i) => _zoneCard(_zones[i], i),
               ),
             ),
@@ -683,7 +722,10 @@ class _HeatmapScreenState extends State<HeatmapScreen>
                 ),
                 const SizedBox(width: 6),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
                   decoration: BoxDecoration(
                     color: selected
                         ? _bg.withValues(alpha: 0.15)
@@ -711,7 +753,9 @@ class _HeatmapScreenState extends State<HeatmapScreen>
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Material(
-        color: _majorOnly ? const Color(0xffD32F2F) : _card.withValues(alpha: 0.95),
+        color: _majorOnly
+            ? const Color(0xffD32F2F)
+            : _card.withValues(alpha: 0.95),
         borderRadius: BorderRadius.circular(20),
         child: InkWell(
           borderRadius: BorderRadius.circular(20),
@@ -731,19 +775,24 @@ class _HeatmapScreenState extends State<HeatmapScreen>
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                  color: _majorOnly ? const Color(0xffD32F2F) : Colors.white24),
+                color: _majorOnly ? const Color(0xffD32F2F) : Colors.white24,
+              ),
             ),
             child: Row(
               children: [
-                Icon(_majorOnly ? Icons.filter_alt : Icons.filter_alt_off,
-                    size: 16, color: Colors.white),
+                Icon(
+                  _majorOnly ? Icons.filter_alt : Icons.filter_alt_off,
+                  size: 16,
+                  color: Colors.white,
+                ),
                 const SizedBox(width: 6),
                 Text(
                   _majorOnly ? "Major only" : "All zones",
                   style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 12),
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                  ),
                 ),
               ],
             ),
@@ -791,12 +840,18 @@ class _HeatmapScreenState extends State<HeatmapScreen>
 
     LatLng? p;
     if (item["lat"] is num && item["lng"] is num) {
-      p = LatLng((item["lat"] as num).toDouble(), (item["lng"] as num).toDouble());
+      p = LatLng(
+        (item["lat"] as num).toDouble(),
+        (item["lng"] as num).toDouble(),
+      );
     } else if (item["place_id"] != null) {
       final d = await _places.getPlaceDetails(item["place_id"].toString());
       final loc = d?["geometry"]?["location"];
       if (loc != null) {
-        p = LatLng((loc["lat"] as num).toDouble(), (loc["lng"] as num).toDouble());
+        p = LatLng(
+          (loc["lat"] as num).toDouble(),
+          (loc["lng"] as num).toDouble(),
+        );
       }
     }
     if (p == null || !mounted) return;
@@ -814,8 +869,12 @@ class _HeatmapScreenState extends State<HeatmapScreen>
 
     // Zones within 3 km of the searched place.
     final near = _zones.where((z) {
-      final d = Geolocator.distanceBetween(target.latitude, target.longitude,
-          z.center.latitude, z.center.longitude);
+      final d = Geolocator.distanceBetween(
+        target.latitude,
+        target.longitude,
+        z.center.latitude,
+        z.center.longitude,
+      );
       return d <= 3000;
     }).toList();
     final reports = near.fold<int>(0, (s, z) => s + z.count);
@@ -823,15 +882,22 @@ class _HeatmapScreenState extends State<HeatmapScreen>
       final i = _zones.indexOf(near.first);
       setState(() => _selectedKey = near.first.key);
       if (i >= 0 && _pageController.hasClients) {
-        _pageController.animateToPage(i,
-            duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
+        _pageController.animateToPage(
+          i,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOut,
+        );
       }
     }
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(near.isEmpty
-          ? "No ${_majorOnly ? "major " : ""}risk zones within 3 km of $title"
-          : "$reports report(s) in ${near.length} zone(s) within 3 km"),
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          near.isEmpty
+              ? "No ${_majorOnly ? "major " : ""}risk zones within 3 km of $title"
+              : "$reports report(s) in ${near.length} zone(s) within 3 km",
+        ),
+      ),
+    );
   }
 
   Widget _summaryBar() {
@@ -867,18 +933,21 @@ class _HeatmapScreenState extends State<HeatmapScreen>
   }
 
   Widget _levelBadge(_RiskLevel l) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: l.color.withValues(alpha: 0.2),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: l.color),
-        ),
-        child: Text(
-          l.label,
-          style: TextStyle(
-              color: l.color, fontSize: 11, fontWeight: FontWeight.bold),
-        ),
-      );
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: l.color.withValues(alpha: 0.2),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: l.color),
+    ),
+    child: Text(
+      l.label,
+      style: TextStyle(
+        color: l.color,
+        fontSize: 11,
+        fontWeight: FontWeight.bold,
+      ),
+    ),
+  );
 
   Widget _pulseDot(_RiskLevel l, {double size = 10}) {
     return SizedBox(
@@ -887,8 +956,9 @@ class _HeatmapScreenState extends State<HeatmapScreen>
       child: AnimatedBuilder(
         animation: _pulse,
         builder: (_, __) {
-          final eased =
-              Curves.easeOut.transform((_pulse.value * l.pulseSpeed) % 1.0);
+          final eased = Curves.easeOut.transform(
+            (_pulse.value * l.pulseSpeed) % 1.0,
+          );
           return Stack(
             alignment: Alignment.center,
             children: [
@@ -903,7 +973,10 @@ class _HeatmapScreenState extends State<HeatmapScreen>
               Container(
                 width: size,
                 height: size,
-                decoration: BoxDecoration(color: l.color, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: l.color,
+                  shape: BoxShape.circle,
+                ),
               ),
             ],
           );
@@ -925,24 +998,30 @@ class _HeatmapScreenState extends State<HeatmapScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text("Risk level",
-              style: TextStyle(
-                  color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+          const Text(
+            "Risk level",
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
+            ),
+          ),
           const SizedBox(height: 6),
           for (final l in _levels)
             if (!_majorOnly || l != _low)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Row(
-                children: [
-                  _pulseDot(l),
-                  const SizedBox(width: 6),
-                  Text(
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    _pulseDot(l),
+                    const SizedBox(width: 6),
+                    Text(
                       "${l.label} · safety ${l.range}",
-                      style: const TextStyle(color: Colors.white, fontSize: 11)),
-                ],
+                      style: const TextStyle(color: Colors.white, fontSize: 11),
+                    ),
+                  ],
+                ),
               ),
-            ),
           const SizedBox(height: 4),
           Text(
             "${_zones.fold<int>(0, (s, z) => s + z.count)} report(s) shown"
@@ -957,7 +1036,11 @@ class _HeatmapScreenState extends State<HeatmapScreen>
   String _distanceTo(LatLng p) {
     if (_myPosition == null) return "";
     final d = Geolocator.distanceBetween(
-        _myPosition!.latitude, _myPosition!.longitude, p.latitude, p.longitude);
+      _myPosition!.latitude,
+      _myPosition!.longitude,
+      p.latitude,
+      p.longitude,
+    );
     return d < 1000
         ? "${d.toStringAsFixed(0)} m away"
         : "${(d / 1000).toStringAsFixed(1)} km away";
@@ -996,9 +1079,13 @@ class _HeatmapScreenState extends State<HeatmapScreen>
                   children: [
                     Row(
                       children: [
-                        Text("Zone ${index + 1} of ${_zones.length}",
-                            style: const TextStyle(
-                                color: Colors.white54, fontSize: 11)),
+                        Text(
+                          "Zone ${index + 1} of ${_zones.length}",
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 11,
+                          ),
+                        ),
                         const SizedBox(width: 8),
                         _levelBadge(z.level),
                       ],
@@ -1019,12 +1106,19 @@ class _HeatmapScreenState extends State<HeatmapScreen>
                       "${z.count} report(s) · ${z.topCategories}",
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
                     ),
                     if (_myPosition != null)
-                      Text(_distanceTo(z.center),
-                          style: const TextStyle(
-                              color: Colors.white54, fontSize: 11)),
+                      Text(
+                        _distanceTo(z.center),
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 11,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1047,7 +1141,8 @@ class _HeatmapScreenState extends State<HeatmapScreen>
   void _showZoneDetails(_Zone z) {
     final cats = z.categoryCounts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final latest = [...z.reports]..sort((a, b) {
+    final latest = [...z.reports]
+      ..sort((a, b) {
         final ta = a["createdAt"], tb = b["createdAt"];
         if (ta is Timestamp && tb is Timestamp) return tb.compareTo(ta);
         return 0;
@@ -1084,11 +1179,14 @@ class _HeatmapScreenState extends State<HeatmapScreen>
                 _pulseDot(z.level, size: 16),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(z.name,
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold)),
+                  child: Text(
+                    z.name,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
                 _levelBadge(z.level),
               ],
@@ -1100,24 +1198,37 @@ class _HeatmapScreenState extends State<HeatmapScreen>
               style: const TextStyle(color: Colors.white70),
             ),
             const SizedBox(height: 18),
-            const Text("What is happening here",
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            const Text(
+              "What is happening here",
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             const SizedBox(height: 10),
             for (final c in cats) _categoryBar(c.key, c.value, z.count),
             const SizedBox(height: 16),
-            const Text("Latest reports",
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            const Text(
+              "Latest reports",
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             const SizedBox(height: 8),
             for (final r in latest.take(5))
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: CircleAvatar(
-                  backgroundColor: (MyReportsScreen.categoryColors[r["category"]] ??
-                          Colors.white)
-                      .withValues(alpha: 0.2),
+                  backgroundColor:
+                      (MyReportsScreen.categoryColors[r["category"]] ??
+                              Colors.white)
+                          .withValues(alpha: 0.2),
                   child: Icon(
-                    MyReportsScreen.categoryIcons[r["category"]] ?? Icons.warning,
-                    color: MyReportsScreen.categoryColors[r["category"]] ??
+                    MyReportsScreen.categoryIcons[r["category"]] ??
+                        Icons.warning,
+                    color:
+                        MyReportsScreen.categoryColors[r["category"]] ??
                         Colors.white,
                     size: 20,
                   ),
@@ -1176,13 +1287,18 @@ class _HeatmapScreenState extends State<HeatmapScreen>
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         children: [
-          Icon(MyReportsScreen.categoryIcons[category] ?? Icons.warning,
-              color: color, size: 18),
+          Icon(
+            MyReportsScreen.categoryIcons[category] ?? Icons.warning,
+            color: color,
+            size: 18,
+          ),
           const SizedBox(width: 8),
           SizedBox(
             width: 90,
-            child: Text(category,
-                style: const TextStyle(color: Colors.white, fontSize: 13)),
+            child: Text(
+              category,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
           ),
           Expanded(
             child: TweenAnimationBuilder<double>(
@@ -1201,9 +1317,13 @@ class _HeatmapScreenState extends State<HeatmapScreen>
             ),
           ),
           const SizedBox(width: 8),
-          Text("$value",
-              style: const TextStyle(
-                  color: Colors.white, fontWeight: FontWeight.bold)),
+          Text(
+            "$value",
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
         ],
       ),
     );

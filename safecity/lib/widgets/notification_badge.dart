@@ -28,7 +28,7 @@ class NotificationBadge extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(.12),
+                  color: Colors.white.withValues(alpha: .12),
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: const Icon(

@@ -35,14 +35,20 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
     try {
       await IncidentStatusService.vote(widget.docId, cleared);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(cleared
-              ? "Thanks! Marked as cleared."
-              : "Thanks! Marked as still happening.")));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cleared
+                ? "Thanks! Marked as cleared."
+                : "Thanks! Marked as still happening.",
+          ),
+        ),
+      );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text("Could not save: $e")));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text("Could not save: $e")));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -71,7 +77,9 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
         );
         final reason = IncidentStatusService.endReason(model, v);
         final active = reason == null;
-        final color = active ? const Color(0xffEF5350) : const Color(0xff2E7D32);
+        final color = active
+            ? const Color(0xffEF5350)
+            : const Color(0xff2E7D32);
 
         return Container(
           padding: const EdgeInsets.all(14),
@@ -85,8 +93,10 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
             children: [
               Row(
                 children: [
-                  Icon(active ? Icons.warning_amber_rounded : Icons.verified,
-                      color: color),
+                  Icon(
+                    active ? Icons.warning_amber_rounded : Icons.verified,
+                    color: color,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -94,9 +104,10 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
                           ? "ACTIVE - avoid this area"
                           : "CLEARED - area safe again",
                       style: TextStyle(
-                          color: color,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15),
+                        color: color,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ],
@@ -105,8 +116,8 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
               Text(
                 active
                     ? "Still happening? Your answer updates the map and safe "
-                        "routes for everyone."
-                    : (reason ?? ""),
+                          "routes for everyone."
+                    : reason,
                 style: const TextStyle(color: Colors.white70, fontSize: 12),
               ),
               const SizedBox(height: 6),
@@ -121,8 +132,9 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
                   Expanded(
                     child: OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white38)),
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white38),
+                      ),
                       onPressed: _sending ? null : () => _vote(false),
                       icon: const Icon(Icons.report, size: 18),
                       label: const Text("Still there"),
@@ -132,8 +144,9 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
                   Expanded(
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xff2E7D32),
-                          foregroundColor: Colors.white),
+                        backgroundColor: const Color(0xff2E7D32),
+                        foregroundColor: Colors.white,
+                      ),
                       onPressed: _sending ? null : () => _vote(true),
                       icon: const Icon(Icons.check_circle, size: 18),
                       label: const Text("Cleared now"),

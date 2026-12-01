@@ -96,13 +96,13 @@ class NotificationTile extends StatelessWidget {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: notification.isRead
-              ? Colors.white.withOpacity(.05)
-              : Colors.white.withOpacity(.12),
+              ? Colors.white.withValues(alpha: .05)
+              : Colors.white.withValues(alpha: .12),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: notification.isRead
                 ? Colors.white12
-                : color.withOpacity(0.5),
+                : color.withValues(alpha: 0.5),
           ),
         ),
         child: Row(
@@ -112,7 +112,7 @@ class NotificationTile extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 CircleAvatar(
-                  backgroundColor: color.withOpacity(.2),
+                  backgroundColor: color.withValues(alpha: .2),
                   child: Icon(_categoryIcon(), color: color),
                 ),
                 if (!notification.isRead)
@@ -150,10 +150,7 @@ class NotificationTile extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     notification.message,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 13,
-                    ),
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),

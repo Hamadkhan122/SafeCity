@@ -62,10 +62,10 @@ class _NotificationBannerState extends State<NotificationBanner> {
         decoration: BoxDecoration(
           color: const Color(0xff10245c),
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: color.withOpacity(0.5)),
+          border: Border.all(color: color.withValues(alpha: 0.5)),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.3),
+              color: Colors.black.withValues(alpha: 0.3),
               blurRadius: 12,
               offset: const Offset(0, 6),
             ),
@@ -75,7 +75,7 @@ class _NotificationBannerState extends State<NotificationBanner> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             CircleAvatar(
-              backgroundColor: color.withOpacity(.2),
+              backgroundColor: color.withValues(alpha: .2),
               child: Icon(Icons.warning_amber_rounded, color: color),
             ),
             const SizedBox(width: 12),
@@ -95,10 +95,7 @@ class _NotificationBannerState extends State<NotificationBanner> {
                     widget.notification.message,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 12,
-                    ),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                   const SizedBox(height: 8),
                   Row(

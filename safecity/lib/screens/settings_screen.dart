@@ -27,8 +27,10 @@ class SettingsScreen extends StatelessWidget {
         backgroundColor: _bg,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text("Settings",
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        title: const Text(
+          "Settings",
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
         centerTitle: true,
       ),
       body: AnimatedBuilder(
@@ -50,13 +52,15 @@ class SettingsScreen extends StatelessWidget {
                 title: "Accident Detection",
                 subtitle: AppSettings.accidentDetection.value
                     ? "On · Sensitivity: "
-                        "${AppSettings.sensitivityLabels[AppSettings.sensitivity.value]}"
+                          "${AppSettings.sensitivityLabels[AppSettings.sensitivity.value]}"
                     : "Detect sudden impacts and alert your contact",
                 value: AppSettings.accidentDetection.value,
                 onChanged: (v) async {
                   if (v) {
                     final ok = await _sensitivityDialog(context);
-                    if (ok == true) await AppSettings.setAccidentDetection(true);
+                    if (ok == true) {
+                      await AppSettings.setAccidentDetection(true);
+                    }
                   } else {
                     await AppSettings.setAccidentDetection(false);
                   }
@@ -112,8 +116,10 @@ class SettingsScreen extends StatelessWidget {
                 color: const Color(0xffEF5350),
                 title: "Emergency contact",
                 subtitle: "Add or change your SOS contact",
-                onTap: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const SosScreen())),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SosScreen()),
+                ),
               ),
             ]),
             _section("General"),
@@ -123,8 +129,10 @@ class SettingsScreen extends StatelessWidget {
                 color: const Color(0xff7E57C2),
                 title: "AI Test Lab",
                 subtitle: "Test the AI with a live photo (nothing is reported)",
-                onTap: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const AiTestLabScreen())),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AiTestLabScreen()),
+                ),
               ),
               _tile(
                 icon: Icons.privacy_tip,
@@ -177,12 +185,17 @@ class SettingsScreen extends StatelessWidget {
       builder: (c) => StatefulBuilder(
         builder: (c, setD) => AlertDialog(
           backgroundColor: Colors.white,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-          title: const Text("Accident Detection",
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                  color: Color(0xff2E7D32), fontWeight: FontWeight.bold)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: const Text(
+            "Accident Detection",
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xff2E7D32),
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -193,8 +206,10 @@ class SettingsScreen extends StatelessWidget {
                 textAlign: TextAlign.center,
               ),
               const Divider(height: 28),
-              const Text("Sensitivity",
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const Text(
+                "Sensitivity",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
               const SizedBox(height: 4),
               const Text(
                 "Low (less reactive) · Medium (balanced) · High (more reactive)",
@@ -219,15 +234,18 @@ class SettingsScreen extends StatelessWidget {
           actionsAlignment: MainAxisAlignment.spaceAround,
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: const Text("Cancel")),
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text("Cancel"),
+            ),
             TextButton(
               onPressed: () async {
                 await AppSettings.setSensitivity(value.round());
                 if (c.mounted) Navigator.pop(c, true);
               },
-              child: const Text("Confirm",
-                  style: TextStyle(color: Color(0xff2E7D32))),
+              child: const Text(
+                "Confirm",
+                style: TextStyle(color: Color(0xff2E7D32)),
+              ),
             ),
           ],
         ),
@@ -238,17 +256,16 @@ class SettingsScreen extends StatelessWidget {
   static Future<void> _countdownDialog(BuildContext context) async {
     final v = await showDialog<int>(
       context: context,
-      builder: (c) => SimpleDialog(
-        title: const Text("SOS countdown"),
-        children: [
-          for (final s in const [5, 10, 15, 30])
-            RadioListTile<int>(
-              value: s,
-              groupValue: AppSettings.sosCountdown.value,
-              title: Text("$s seconds"),
-              onChanged: (x) => Navigator.pop(c, x),
-            ),
-        ],
+      builder: (c) => RadioGroup<int>(
+        groupValue: AppSettings.sosCountdown.value,
+        onChanged: (x) => Navigator.pop(c, x),
+        child: SimpleDialog(
+          title: const Text("SOS countdown"),
+          children: [
+            for (final s in const [5, 10, 15, 30])
+              RadioListTile<int>(value: s, title: Text("$s seconds")),
+          ],
+        ),
       ),
     );
     if (v != null) await AppSettings.setSosCountdown(v);
@@ -273,7 +290,9 @@ class SettingsScreen extends StatelessWidget {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(c), child: const Text("OK")),
+            onPressed: () => Navigator.pop(c),
+            child: const Text("OK"),
+          ),
         ],
       ),
     );
@@ -282,41 +301,44 @@ class SettingsScreen extends StatelessWidget {
   // ---------------- widgets ----------------
 
   Widget _section(String t) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
-        child: Text(t.toUpperCase(),
-            style: const TextStyle(
-                color: Colors.white54,
-                fontSize: 12,
-                letterSpacing: 1.2,
-                fontWeight: FontWeight.bold)),
-      );
+    padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+    child: Text(
+      t.toUpperCase(),
+      style: const TextStyle(
+        color: Colors.white54,
+        fontSize: 12,
+        letterSpacing: 1.2,
+        fontWeight: FontWeight.bold,
+      ),
+    ),
+  );
 
   Widget _group(List<Widget> tiles) => Container(
-        decoration: BoxDecoration(
-          color: _card,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white10),
-        ),
-        child: Column(
-          children: [
-            for (int i = 0; i < tiles.length; i++) ...[
-              tiles[i],
-              if (i < tiles.length - 1)
-                const Divider(height: 1, indent: 62, color: Colors.white10),
-            ],
-          ],
-        ),
-      );
+    decoration: BoxDecoration(
+      color: _card,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: Colors.white10),
+    ),
+    child: Column(
+      children: [
+        for (int i = 0; i < tiles.length; i++) ...[
+          tiles[i],
+          if (i < tiles.length - 1)
+            const Divider(height: 1, indent: 62, color: Colors.white10),
+        ],
+      ],
+    ),
+  );
 
   Widget _leading(IconData icon, Color color) => Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.18),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Icon(icon, color: color, size: 22),
-      );
+    width: 38,
+    height: 38,
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.18),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Icon(icon, color: color, size: 22),
+  );
 
   Widget _tile({
     required IconData icon,
@@ -324,19 +346,21 @@ class SettingsScreen extends StatelessWidget {
     required String title,
     String? subtitle,
     VoidCallback? onTap,
-  }) =>
-      ListTile(
-        leading: _leading(icon, color),
-        title: Text(title,
-            style: const TextStyle(
-                color: Colors.white, fontWeight: FontWeight.w600)),
-        subtitle: subtitle == null
-            ? null
-            : Text(subtitle,
-                style: const TextStyle(color: Colors.white60, fontSize: 12)),
-        trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-        onTap: onTap,
-      );
+  }) => ListTile(
+    leading: _leading(icon, color),
+    title: Text(
+      title,
+      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+    ),
+    subtitle: subtitle == null
+        ? null
+        : Text(
+            subtitle,
+            style: const TextStyle(color: Colors.white60, fontSize: 12),
+          ),
+    trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+    onTap: onTap,
+  );
 
   Widget _switchTile({
     required IconData icon,
@@ -345,20 +369,22 @@ class SettingsScreen extends StatelessWidget {
     required String subtitle,
     required bool value,
     required ValueChanged<bool> onChanged,
-  }) =>
-      ListTile(
-        leading: _leading(icon, color),
-        title: Text(title,
-            style: const TextStyle(
-                color: Colors.white, fontWeight: FontWeight.w600)),
-        subtitle: Text(subtitle,
-            style: const TextStyle(color: Colors.white60, fontSize: 12)),
-        trailing: Switch(
-          value: value,
-          activeColor: Colors.white,
-          activeTrackColor: _accent,
-          onChanged: onChanged,
-        ),
-        onTap: () => onChanged(!value),
-      );
+  }) => ListTile(
+    leading: _leading(icon, color),
+    title: Text(
+      title,
+      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+    ),
+    subtitle: Text(
+      subtitle,
+      style: const TextStyle(color: Colors.white60, fontSize: 12),
+    ),
+    trailing: Switch(
+      value: value,
+      activeThumbColor: Colors.white,
+      activeTrackColor: _accent,
+      onChanged: onChanged,
+    ),
+    onTap: () => onChanged(!value),
+  );
 }
