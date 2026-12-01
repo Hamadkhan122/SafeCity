@@ -23,6 +23,7 @@ import '../services/settings_service.dart';
 import '../models/incident_model.dart';
 import '../services/incident_status_service.dart';
 import '../widgets/brand_logo.dart';
+import '../widgets/premium_bottom_nav.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -240,7 +241,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadLastPosition({bool request = false}) async {
     if (!mounted || _locating) return;
+
     setState(() => _locating = true);
+
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
         if (mounted) {
@@ -252,10 +255,13 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         return;
       }
+
       var permission = await Geolocator.checkPermission();
+
       if (request && permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
       }
+
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
         if (mounted) {
@@ -279,22 +285,19 @@ class _HomeScreenState extends State<HomeScreen> {
           _locationCached = true;
         });
       }
-      if (cached != null && mounted && _lastPosition == null) {
-        setState(() {
-          _lastPosition = cached;
-          _locationCached = true;
-        });
-      }
+
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
           timeLimit: Duration(seconds: 15),
         ),
       );
+
       if (mounted) {
         setState(() {
           _lastPosition = position;
           _locationCached = false;
+          _locationMessage = 'Current location';
         });
       }
     } catch (_) {
@@ -305,7 +308,9 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _locating = false);
+      if (mounted) {
+        setState(() => _locating = false);
+      }
     }
   }
 
@@ -1220,24 +1225,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xff071B52),
-
-      // Persistent bottom navigation: Home / Map / Report / Profile live in
-      // one IndexedStack, so the navbar stays visible on all four tabs and
-      // the map isn't reloaded every time.
       body: _buildTabs(_homeBody()),
-      bottomNavigationBar: BottomNavigationBar(
+      bottomNavigationBar: PremiumBottomNav(
         currentIndex: currentIndex,
-        backgroundColor: const Color(0xff071B52),
-        selectedItemColor: const Color(0xff66BB6A),
-        unselectedItemColor: Colors.white70,
-        type: BottomNavigationBarType.fixed,
         onTap: _goToTab,
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home), label: "Home"),
-          BottomNavigationBarItem(icon: Icon(Icons.map), label: "Map"),
-          BottomNavigationBarItem(icon: Icon(Icons.report), label: "Report"),
-          BottomNavigationBarItem(icon: Icon(Icons.person), label: "Profile"),
-        ],
       ),
     );
   }
