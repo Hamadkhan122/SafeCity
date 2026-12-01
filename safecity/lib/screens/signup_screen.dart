@@ -1,711 +1,318 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-
+import '../services/sos_chat_service.dart';
+import '../widgets/auth_layout.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
-import '../services/sos_chat_service.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
-
   @override
   State<SignupScreen> createState() => _SignupScreenState();
 }
 
 class _SignupScreenState extends State<SignupScreen> {
-  // Firebase
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-
-  // Form
-  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
-
-  // Controllers
-  final TextEditingController fullNameController = TextEditingController();
-
-  final TextEditingController emailController = TextEditingController();
-
-  final TextEditingController phoneController = TextEditingController();
-
-  final TextEditingController passwordController = TextEditingController();
-
-  final TextEditingController confirmPasswordController =
-      TextEditingController();
-
-  bool obscurePassword = true;
-  bool obscureConfirmPassword = true;
-
-  bool agreeTerms = false;
-
-  bool isLoading = false;
-
-  double passwordStrength = 0;
-
-  String strengthText = "";
-
-  Color strengthColor = Colors.red;
+  final _form = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _email = TextEditingController();
+  final _phone = TextEditingController();
+  final _password = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _hidden = true, _confirmHidden = true, _busy = false, _terms = false;
+  String? _error;
+  String? _pendingUid;
+  Map<String, dynamic>? _pendingProfile;
 
   @override
   void dispose() {
-    fullNameController.dispose();
-
-    emailController.dispose();
-
-    phoneController.dispose();
-
-    passwordController.dispose();
-
-    confirmPasswordController.dispose();
-
+    for (final controller in [_name, _email, _phone, _password, _confirm]) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
-  // Password Strength
-  void checkPassword(String password) {
-    if (password.isEmpty) {
-      setState(() {
-        passwordStrength = 0;
-
-        strengthText = "";
-      });
-
-      return;
+  Future<void> _signup() async {
+    if (_busy) return;
+    if (_pendingUid == null) {
+      if (!_form.currentState!.validate()) return;
+      if (!_terms) {
+        setState(() => _error = 'Please accept the terms to continue.');
+        return;
+      }
     }
-
-    if (password.length < 6) {
-      setState(() {
-        passwordStrength = .25;
-
-        strengthText = "Weak Password";
-
-        strengthColor = Colors.red;
-      });
-    } else if (password.length < 8) {
-      setState(() {
-        passwordStrength = .50;
-
-        strengthText = "Medium Password";
-
-        strengthColor = Colors.orange;
-      });
-    } else if (!password.contains(RegExp(r'[A-Z]'))) {
-      setState(() {
-        passwordStrength = .75;
-
-        strengthText = "Good Password";
-
-        strengthColor = Colors.amber;
-      });
-    } else {
-      setState(() {
-        passwordStrength = 1;
-
-        strengthText = "Strong Password";
-
-        strengthColor = Colors.green;
-      });
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (_pendingUid == null) {
+        final name = _name.text.trim();
+        final email = _email.text.trim();
+        final phone = _phone.text.trim();
+        final credential = await FirebaseAuth.instance
+            .createUserWithEmailAndPassword(
+              email: email,
+              password: _password.text,
+            );
+        final uid = credential.user!.uid;
+        _pendingUid = uid;
+        _pendingProfile = {
+          'uid': uid,
+          'fullName': name,
+          'email': email,
+          'phone': phone,
+          'phoneKey': SosChatService.phoneKey(phone),
+          'createdAt': Timestamp.now(),
+        };
+      }
+      if (FirebaseAuth.instance.currentUser?.uid != _pendingUid) {
+        throw StateError('Registration session changed');
+      }
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(_pendingUid!)
+          .set(_pendingProfile!, SetOptions(merge: true));
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const HomeScreen()),
+        (_) => false,
+      );
+    } on FirebaseAuthException catch (e) {
+      if (mounted) {
+        setState(
+          () => _error = switch (e.code) {
+            'email-already-in-use' =>
+              'This email is already registered. Try signing in.',
+            'invalid-email' => 'Enter a valid email address.',
+            'weak-password' => 'Choose a stronger password.',
+            'network-request-failed' =>
+              'Check your internet connection and try again.',
+            'too-many-requests' => 'Too many attempts. Try again later.',
+            _ => 'Unable to create account. Please try again.',
+          },
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = _pendingUid == null
+              ? 'Unable to create account. Please try again.'
+              : 'Account created, but profile setup is incomplete. Tap Retry profile setup.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  InputDecoration fieldDecoration({
-    required String label,
-
-    required IconData icon,
-
-    Widget? suffix,
-  }) {
-    return InputDecoration(
-      labelText: label,
-
-      labelStyle: const TextStyle(
-        color: Color(0xff0A2E73),
-
-        fontWeight: FontWeight.w600,
-      ),
-
-      filled: true,
-
-      fillColor: Colors.white,
-
-      prefixIcon: Icon(icon, color: const Color(0xff0A2E73)),
-
-      suffixIcon: suffix,
-
-      contentPadding: const EdgeInsets.symmetric(vertical: 18, horizontal: 16),
-
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-
-        borderSide: BorderSide.none,
-      ),
-
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-
-        borderSide: BorderSide(color: Colors.grey.shade300),
-      ),
-
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-
-        borderSide: const BorderSide(color: Color(0xff66BB6A), width: 2),
-      ),
-
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-
-        borderSide: const BorderSide(color: Colors.red),
-      ),
-
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-
-        borderSide: const BorderSide(color: Colors.red, width: 2),
-      ),
+  Widget _strength(BuildContext context) {
+    final p = _password.text;
+    final score = p.isEmpty
+        ? 0
+        : (p.length >= 8 ? 1 : 0) +
+              (p.length >= 12 ? 1 : 0) +
+              (RegExp(r'[A-Z]').hasMatch(p) && RegExp(r'[a-z]').hasMatch(p)
+                  ? 1
+                  : 0) +
+              (RegExp(r'[0-9]').hasMatch(p) &&
+                      RegExp(r'[^a-zA-Z0-9\s]').hasMatch(p)
+                  ? 1
+                  : 0);
+    final colors = [
+      const Color(0xFFDC2626),
+      const Color(0xFFDC2626),
+      const Color(0xFFB45309),
+      const Color(0xFF2563EB),
+      const Color(0xFF15803D),
+    ];
+    final color = colors[score];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: List.generate(
+            4,
+            (i) => Expanded(
+              child: Container(
+                height: 4,
+                margin: EdgeInsets.only(right: i == 3 ? 0 : 5),
+                decoration: BoxDecoration(
+                  color: i < score
+                      ? color
+                      : Theme.of(context).colorScheme.outlineVariant,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          p.isEmpty
+              ? 'Use at least 8 characters.'
+              : '${['Very weak', 'Weak', 'Fair', 'Good', 'Strong'][score]} • Password strength estimate',
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: p.isEmpty ? null : color),
+        ),
+        const SizedBox(height: 16),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      resizeToAvoidBottomInset: true,
-
-      body: Stack(
-        children: [
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-
-                end: Alignment.bottomCenter,
-
-                colors: [Color(0xff071B52), Color(0xff0A2E73)],
-              ),
-            ),
-          ),
-
-          Positioned.fill(
-            child: Opacity(
-              opacity: .10,
-
-              child: Image.asset("assets/pakistan_map.png", fit: BoxFit.cover),
-            ),
-          ),
-
-          SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-
-              child: Form(
-                key: _formKey,
-
-                child: Column(
-                  children: [
-                    const SizedBox(height: 20),
-
-                    Hero(
-                      tag: "logo",
-
-                      child: Image.asset("assets/logo.png", height: 110),
+    final editable = !_busy && _pendingUid == null;
+    return PopScope(
+      canPop: !_busy && _pendingUid == null,
+      child: AuthLayout(
+        title: 'Create your account.',
+        subtitle: 'Join a safer, connected community.',
+        showBack: editable,
+        child: AutofillGroup(
+          child: Form(
+            key: _form,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AuthField(
+                  controller: _name,
+                  label: 'Full name',
+                  hint: 'Your full name',
+                  icon: Icons.person_outline,
+                  enabled: editable,
+                  autofillHints: const [AutofillHints.name],
+                  validator: (v) => (v?.trim().length ?? 0) < 3
+                      ? 'Enter at least 3 characters'
+                      : null,
+                ),
+                AuthField(
+                  controller: _email,
+                  label: 'Email address',
+                  hint: 'you@example.com',
+                  icon: Icons.mail_outline,
+                  enabled: editable,
+                  keyboardType: TextInputType.emailAddress,
+                  autofillHints: const [AutofillHints.email],
+                  validator: validateAuthEmail,
+                ),
+                AuthField(
+                  controller: _phone,
+                  label: 'Phone number',
+                  hint: '03XXXXXXXXX',
+                  icon: Icons.phone_outlined,
+                  enabled: editable,
+                  keyboardType: TextInputType.phone,
+                  autofillHints: const [AutofillHints.telephoneNumberNational],
+                  validator: (v) =>
+                      !RegExp(r'^03[0-9]{9}$').hasMatch(v?.trim() ?? '')
+                      ? 'Enter an 11-digit Pakistani mobile number'
+                      : null,
+                ),
+                AuthField(
+                  controller: _password,
+                  label: 'Password',
+                  hint: 'Create a password',
+                  icon: Icons.lock_outline,
+                  enabled: editable,
+                  obscure: _hidden,
+                  autofillHints: const [AutofillHints.newPassword],
+                  onChanged: (_) => setState(() {}),
+                  validator: (v) =>
+                      (v?.length ?? 0) < 8 ? 'Use at least 8 characters' : null,
+                  suffix: IconButton(
+                    tooltip: _hidden ? 'Show password' : 'Hide password',
+                    onPressed: () => setState(() => _hidden = !_hidden),
+                    icon: Icon(
+                      _hidden
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
                     ),
-
-                    const SizedBox(height: 18),
-
-                    const Text(
-                      "Create Account",
-
+                  ),
+                ),
+                _strength(context),
+                AuthField(
+                  controller: _confirm,
+                  label: 'Confirm password',
+                  hint: 'Repeat password',
+                  icon: Icons.lock_outline,
+                  enabled: editable,
+                  obscure: _confirmHidden,
+                  action: TextInputAction.done,
+                  validator: (v) => v != _password.text || (v?.isEmpty ?? true)
+                      ? 'Passwords do not match'
+                      : null,
+                  suffix: IconButton(
+                    tooltip: _confirmHidden ? 'Show password' : 'Hide password',
+                    onPressed: () =>
+                        setState(() => _confirmHidden = !_confirmHidden),
+                    icon: Icon(
+                      _confirmHidden
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                  ),
+                ),
+                CheckboxListTile(
+                  value: _terms,
+                  onChanged: editable
+                      ? (v) => setState(() => _terms = v ?? false)
+                      : null,
+                  title: const Text(
+                    'I agree to the Terms & Conditions and Privacy Policy',
+                  ),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                ),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      _error!,
                       style: TextStyle(
-                        color: Colors.white,
-
-                        fontSize: 34,
-
-                        fontWeight: FontWeight.bold,
+                        color: Theme.of(context).colorScheme.error,
                       ),
                     ),
-
-                    const SizedBox(height: 8),
-
-                    const Text(
-                      "Join SafeCity and build safer communities.",
-
-                      textAlign: TextAlign.center,
-
-                      style: TextStyle(color: Colors.white70, fontSize: 15),
-                    ),
-
-                    const SizedBox(height: 35),
-
-                    Container(
-                      padding: const EdgeInsets.all(22),
-
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: .12),
-
-                        borderRadius: BorderRadius.circular(30),
-
-                        border: Border.all(color: Colors.white24),
-                      ),
-
-                      child: Column(
-                        children: [
-                          // =======================
-                          // Full Name
-                          // =======================
-                          TextFormField(
-                            controller: fullNameController,
-                            textCapitalization: TextCapitalization.words,
-                            decoration: fieldDecoration(
-                              label: "Full Name",
-                              icon: Icons.person_outline,
-                            ),
-                            validator: (value) {
-                              if (value == null || value.trim().isEmpty) {
-                                return "Please enter your full name";
-                              }
-
-                              if (value.trim().length < 3) {
-                                return "Name must be at least 3 characters";
-                              }
-
-                              return null;
-                            },
-                          ),
-
-                          const SizedBox(height: 18),
-
-                          // =======================
-                          // Email
-                          // =======================
-                          TextFormField(
-                            controller: emailController,
-                            keyboardType: TextInputType.emailAddress,
-                            decoration: fieldDecoration(
-                              label: "Email Address",
-                              icon: Icons.email_outlined,
-                            ),
-                            validator: (value) {
-                              if (value == null || value.trim().isEmpty) {
-                                return "Please enter your email";
-                              }
-
-                              if (!RegExp(
-                                r'^[\w-.]+@([\w-]+\.)+[\w-]{2,4}$',
-                              ).hasMatch(value.trim())) {
-                                return "Enter a valid email";
-                              }
-
-                              return null;
-                            },
-                          ),
-
-                          const SizedBox(height: 18),
-
-                          // =======================
-                          // Phone Number
-                          // =======================
-                          TextFormField(
-                            controller: phoneController,
-                            keyboardType: TextInputType.phone,
-                            decoration: fieldDecoration(
-                              label: "Phone Number",
-                              icon: Icons.phone_outlined,
-                            ),
-                            validator: (value) {
-                              if (value == null || value.trim().isEmpty) {
-                                return "Please enter phone number";
-                              }
-
-                              if (value.trim().length != 11) {
-                                return "Phone number must be 11 digits";
-                              }
-
-                              return null;
-                            },
-                          ),
-
-                          const SizedBox(height: 18),
-
-                          // =======================
-                          // Password
-                          // =======================
-                          TextFormField(
-                            controller: passwordController,
-                            obscureText: obscurePassword,
-                            onChanged: checkPassword,
-                            decoration: fieldDecoration(
-                              label: "Password",
-                              icon: Icons.lock_outline,
-                              suffix: IconButton(
-                                icon: Icon(
-                                  obscurePassword
-                                      ? Icons.visibility_off
-                                      : Icons.visibility,
-                                  color: const Color(0xff0A2E73),
-                                ),
-                                onPressed: () {
-                                  setState(() {
-                                    obscurePassword = !obscurePassword;
-                                  });
-                                },
-                              ),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return "Please enter password";
-                              }
-
-                              if (value.length < 8) {
-                                return "Password must be at least 8 characters";
-                              }
-
-                              return null;
-                            },
-                          ),
-
-                          const SizedBox(height: 10),
-
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(30),
-                            child: LinearProgressIndicator(
-                              value: passwordStrength,
-                              minHeight: 8,
-                              color: strengthColor,
-                              backgroundColor: Colors.grey.shade300,
-                            ),
-                          ),
-
-                          const SizedBox(height: 8),
-
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              strengthText,
-                              style: TextStyle(
-                                color: strengthColor,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-
-                          const SizedBox(height: 18),
-
-                          // =======================
-                          // Confirm Password
-                          // =======================
-                          TextFormField(
-                            controller: confirmPasswordController,
-                            obscureText: obscureConfirmPassword,
-                            decoration: fieldDecoration(
-                              label: "Confirm Password",
-                              icon: Icons.lock_outline,
-                              suffix: IconButton(
-                                icon: Icon(
-                                  obscureConfirmPassword
-                                      ? Icons.visibility_off
-                                      : Icons.visibility,
-                                  color: const Color(0xff0A2E73),
-                                ),
-                                onPressed: () {
-                                  setState(() {
-                                    obscureConfirmPassword =
-                                        !obscureConfirmPassword;
-                                  });
-                                },
-                              ),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return "Confirm your password";
-                              }
-
-                              if (value != passwordController.text) {
-                                return "Passwords do not match";
-                              }
-
-                              return null;
-                            },
-                          ),
-
-                          const SizedBox(height: 20),
-
-                          // =======================
-                          // Terms & Conditions
-                          // =======================
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Checkbox(
-                                value: agreeTerms,
-                                activeColor: const Color(0xff66BB6A),
-                                onChanged: (value) {
-                                  setState(() {
-                                    agreeTerms = value!;
-                                  });
-                                },
-                              ),
-
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 12),
-                                  child: RichText(
-                                    text: const TextSpan(
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 14,
-                                      ),
-                                      children: [
-                                        TextSpan(text: "I agree to the "),
-
-                                        TextSpan(
-                                          text: "Terms & Conditions",
-                                          style: TextStyle(
-                                            color: Color(0xff66BB6A),
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-
-                                        TextSpan(text: " and Privacy Policy"),
-                                      ],
-                                    ),
+                  ),
+                const SizedBox(height: 12),
+                AuthSubmit(
+                  label: _pendingUid == null
+                      ? 'Create account'
+                      : 'Retry profile setup',
+                  busy: _busy,
+                  onPressed: _signup,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Already registered?'),
+                    TextButton(
+                      onPressed: editable
+                          ? () {
+                              if (Navigator.canPop(context)) {
+                                Navigator.pop(context);
+                              } else {
+                                Navigator.pushReplacement(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => const LoginScreen(),
                                   ),
-                                ),
-                              ),
-                            ],
-                          ),
-
-                          const SizedBox(height: 25),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 58,
-                            child: ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xff66BB6A),
-                                foregroundColor: Colors.white,
-                                elevation: 8,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                              ),
-                              onPressed: () async {
-                                if (!_formKey.currentState!.validate()) {
-                                  return;
-                                }
-
-                                if (!agreeTerms) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      backgroundColor: Colors.red,
-                                      content: Text(
-                                        "Please accept Terms & Conditions",
-                                      ),
-                                    ),
-                                  );
-                                  return;
-                                }
-
-                                setState(() {
-                                  isLoading = true;
-                                });
-
-                                try {
-                                  UserCredential userCredential = await _auth
-                                      .createUserWithEmailAndPassword(
-                                        email: emailController.text.trim(),
-                                        password: passwordController.text
-                                            .trim(),
-                                      );
-
-                                  await _firestore
-                                      .collection("users")
-                                      .doc(userCredential.user!.uid)
-                                      .set({
-                                        "uid": userCredential.user!.uid,
-
-                                        "fullName": fullNameController.text
-                                            .trim(),
-
-                                        "email": emailController.text.trim(),
-
-                                        "phone": phoneController.text.trim(),
-
-                                        "phoneKey": SosChatService.phoneKey(
-                                          phoneController.text.trim(),
-                                        ),
-
-                                        "createdAt": Timestamp.now(),
-                                      });
-
-                                  if (!context.mounted) return;
-
-                                  showDialog(
-                                    context: context,
-                                    barrierDismissible: false,
-                                    builder: (_) => AlertDialog(
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      title: const Row(
-                                        children: [
-                                          Icon(
-                                            Icons.check_circle,
-                                            color: Colors.green,
-                                          ),
-                                          SizedBox(width: 10),
-                                          Text("Success"),
-                                        ],
-                                      ),
-                                      content: const Text(
-                                        "Your account has been created successfully.",
-                                      ),
-                                      actions: [
-                                        TextButton(
-                                          onPressed: () {
-                                            Navigator.pop(context);
-
-                                            Navigator.pushAndRemoveUntil(
-                                              context,
-                                              MaterialPageRoute(
-                                                builder: (_) =>
-                                                    const HomeScreen(),
-                                              ),
-                                              (route) => false,
-                                            );
-                                          },
-                                          child: const Text("Continue"),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                } on FirebaseAuthException catch (e) {
-                                  String message;
-
-                                  switch (e.code) {
-                                    case "email-already-in-use":
-                                      message =
-                                          "This email is already registered.";
-                                      break;
-
-                                    case "invalid-email":
-                                      message = "Invalid email address.";
-                                      break;
-
-                                    case "weak-password":
-                                      message = "Password is too weak.";
-                                      break;
-
-                                    default:
-                                      message = e.message ?? "Signup failed.";
-                                  }
-
-                                  if (!context.mounted) return;
-
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      backgroundColor: Colors.red,
-                                      content: Text(message),
-                                    ),
-                                  );
-                                } catch (e) {
-                                  if (!context.mounted) return;
-
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      backgroundColor: Colors.red,
-                                      content: Text(e.toString()),
-                                    ),
-                                  );
-                                } finally {
-                                  if (mounted) {
-                                    setState(() {
-                                      isLoading = false;
-                                    });
-                                  }
-                                }
-                              },
-
-                              child: isLoading
-                                  ? const SizedBox(
-                                      height: 24,
-                                      width: 24,
-                                      child: CircularProgressIndicator(
-                                        color: Colors.white,
-                                        strokeWidth: 3,
-                                      ),
-                                    )
-                                  : const Text(
-                                      "CREATE ACCOUNT",
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                        letterSpacing: 1,
-                                      ),
-                                    ),
-                            ),
-                          ),
-
-                          const SizedBox(height: 25),
-
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              const Text(
-                                "Already have an account?",
-                                style: TextStyle(color: Colors.white70),
-                              ),
-
-                              TextButton(
-                                onPressed: () {
-                                  Navigator.pushReplacement(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => const LoginScreen(),
-                                    ),
-                                  );
-                                },
-                                child: const Text(
-                                  "Login",
-                                  style: TextStyle(
-                                    color: Color(0xff66BB6A),
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-
-                          const SizedBox(height: 18),
-
-                          const Divider(color: Colors.white24),
-
-                          const SizedBox(height: 15),
-
-                          const Text(
-                            "Powered by Firebase",
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-
-                          const SizedBox(height: 8),
-
-                          const Text(
-                            "SafeCity © 2026",
-                            style: TextStyle(color: Colors.white38),
-                          ),
-
-                          const SizedBox(height: 20),
-                        ],
-                      ),
+                                );
+                              }
+                            }
+                          : null,
+                      child: const Text('Sign in'),
                     ),
                   ],
                 ),
-              ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
