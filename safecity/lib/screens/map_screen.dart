@@ -11,11 +11,7 @@ import 'package:flutter_polyline_points/flutter_polyline_points.dart';
 
 import '../services/places_service.dart';
 import '../services/directions_service.dart';
-import '../widgets/search_bar_widget.dart';
-import '../widgets/filter_chips_widget.dart';
 import '../widgets/legend_drawer.dart';
-import '../widgets/eta_card.dart';
-import '../widgets/place_bottom_sheet.dart';
 import '../widgets/emergency_sos_sheet.dart';
 import '../widgets/safety_score_card.dart';
 import '../models/incident_model.dart';
@@ -26,6 +22,9 @@ import '../services/incident_status_service.dart';
 import '../services/route_guard.dart';
 import '../services/route_test_service.dart';
 import 'sos_screen.dart';
+import 'package:flutter/foundation.dart' show Factory, kDebugMode, setEquals;
+import 'package:flutter/gestures.dart'
+    show EagerGestureRecognizer, OneSequenceGestureRecognizer;
 
 /// One alternative route returned by the Directions API, with its safety
 /// score (M5 — Safe Route Suggestion).
@@ -56,6 +55,16 @@ class MapScreen extends StatefulWidget {
   /// true -> draw the route to the focus point straight away (used by the
   /// SOS screen's "Directions" buttons).
   final bool routeToFocus;
+  // When embedded in Home, use the exact same current-area snapshot.
+  // Standalone incident/SOS maps keep their own GPS and reports.
+  final Position? dashboardPosition;
+  final bool dashboardLocationFresh;
+  final SafetyResult? dashboardSafety;
+  final bool dashboardClearanceAvailable;
+  final bool dashboardLocating;
+  final String dashboardLocationMessage;
+  final Future<void> Function()? refreshDashboardLocation;
+  final bool active;
 
   const MapScreen({
     super.key,
@@ -64,6 +73,14 @@ class MapScreen extends StatefulWidget {
     this.focusTitle,
     this.focusSnippet,
     this.routeToFocus = false,
+    this.dashboardPosition,
+    this.dashboardLocationFresh = false,
+    this.dashboardSafety,
+    this.dashboardClearanceAvailable = false,
+    this.dashboardLocating = false,
+    this.dashboardLocationMessage = 'Location unavailable',
+    this.refreshDashboardLocation,
+    this.active = true,
   });
 
   @override
@@ -82,7 +99,6 @@ class _MapScreenState extends State<MapScreen> {
   StreamSubscription<QuerySnapshot>? _incidentSub;
   StreamSubscription<Position>? _navigationSub;
 
-  bool loading = true;
   Position? currentPosition;
 
   List<QueryDocumentSnapshot> incidentDocs = [];
@@ -107,10 +123,32 @@ class _MapScreenState extends State<MapScreen> {
   CameraPosition? _cameraBeforeRoute; // restored after End Navigation
 
   final TextEditingController searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  String? _searchError;
+  bool _locating = false;
+  bool get _usesDashboard => widget.refreshDashboardLocation != null;
+  Timer? _gpsRefreshTimer;
+  bool _locationPermissionRequested = false;
+  int _placeMarkerGeneration = 0;
+  Position? _nearbyOrigin;
+  DateTime? _nearbyLoadedAt;
+  bool _locationFresh = false;
+  bool _sheetOpen = false;
+  bool _routeLoading = false;
+  int _markerGeneration = 0;
+  int _placeRequest = 0;
+  int _routeRequest = 0;
+  int _navigationGeneration = 0;
+  bool _showEmergencyPlaces = true;
+  bool _darkMap = false;
+  bool get _searchActive =>
+      _searchFocus.hasFocus || searchController.text.trim().isNotEmpty;
+
   List<dynamic> searchResults = [];
   bool searching = false;
 
   bool placesLoaded = false;
+  bool _loadingPlaces = false;
   List<dynamic> policePlaces = [];
   List<dynamic> hospitalPlaces = [];
   List<dynamic> firePlaces = [];
@@ -140,6 +178,16 @@ class _MapScreenState extends State<MapScreen> {
   DateTime _lastGuardCheck = DateTime(2000);
   DateTime _lastAutoReroute = DateTime(2000);
   bool testMode = false;
+
+  static const bool _allowRouteTests =
+      kDebugMode && bool.fromEnvironment('SAFECITY_ROUTE_TESTS');
+
+  bool _reportsReady = false;
+  bool _clearanceAvailable = false;
+
+  static const Color _mapNavy = Color(0xff081B35);
+  static const Color _mapBlue = Color(0xff2563EB);
+  static const Color _mapMuted = Color(0xff64748B);
   String _testCategory = "Fire";
   Timer? _simTimer;
   double _simMeters = 0;
@@ -158,16 +206,13 @@ class _MapScreenState extends State<MapScreen> {
   List<LatLng> _highlightPoints = [];
   Color _highlightColor = Colors.redAccent;
   Set<Circle> _highlightCircles = {};
-  Timer? _highlightTimer;
-  bool _cameraMoving = false;
-  int _pulseTick = 0;
 
   BitmapDescriptor? policeIcon;
   BitmapDescriptor? hospitalIcon;
   BitmapDescriptor? fireIcon;
 
   final Map<String, BitmapDescriptor> _incidentIconCache = {};
-  final Map<int, BitmapDescriptor> _clusterIconCache = {};
+  final Map<String, BitmapDescriptor> _clusterIconCache = {};
 
   static const CameraPosition initialCamera = CameraPosition(
     target: LatLng(33.6844, 73.0479),
@@ -177,32 +222,80 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void initState() {
     super.initState();
-    _loadMapStyle();
+    _searchFocus.addListener(_onSearchFocusChanged);
     _loadCustomIcons();
     _listenIncidents();
-    getCurrentLocation();
+    if (_usesDashboard) {
+      _syncDashboardPosition();
+    } else {
+      unawaited(getCurrentLocation());
+      _gpsRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+        if (mounted && widget.active && !isNavigating) {
+          unawaited(getCurrentLocation());
+        }
+      });
+    }
   }
 
-  // Dark map style passed straight to GoogleMap(style:) so the map is dark
-  // from the first frame (no white flash).
-  String? _mapStyle;
+  @override
+  void didUpdateWidget(covariant MapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_usesDashboard &&
+        !isNavigating &&
+        (oldWidget.dashboardPosition != widget.dashboardPosition ||
+            oldWidget.dashboardLocationFresh != widget.dashboardLocationFresh ||
+            oldWidget.active != widget.active)) {
+      _syncDashboardPosition();
+    }
+  }
 
-  Future<void> _loadMapStyle() async {
+  void _syncDashboardPosition() {
+    if (!_usesDashboard || isNavigating) return;
+    final p = widget.dashboardPosition;
+    if (p == null) {
+      currentPosition = null;
+      _locationFresh = false;
+      meMarker = null;
+      _rebuildAllMarkers();
+      return;
+    }
+    final first = currentPosition == null;
+    _setMapPosition(p, fresh: widget.dashboardLocationFresh, recenter: first);
+    if (widget.active && widget.dashboardLocationFresh) {
+      unawaited(loadNearbyPlaces());
+    }
+  }
+
+  static const String _lightMapStyle =
+      '[{"featureType":"poi","stylers":[{"visibility":"off"}]},{"featureType":"transit","stylers":[{"visibility":"off"}]},{"featureType":"road","elementType":"geometry","stylers":[{"saturation":-35}]},{"featureType":"water","elementType":"geometry","stylers":[{"color":"#B9DDF3"}]},{"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#F1F4F8"}]}]';
+  String? _nightMapStyle;
+
+  Future<void> _toggleMapStyle() async {
+    if (_darkMap) {
+      setState(() => _darkMap = false);
+      return;
+    }
     try {
-      final style = await rootBundle.loadString(
-        "assets/map_styles/night_style.json",
-      );
-      if (mounted) setState(() => _mapStyle = style);
-    } catch (e) {
-      debugPrint("map style error: $e");
+      final style =
+          _nightMapStyle ??
+          await rootBundle.loadString('assets/map_styles/night_style.json');
+      if (!mounted) return;
+      setState(() {
+        _nightMapStyle = style;
+        _darkMap = true;
+      });
+    } catch (_) {
+      _mapSnack('Dark map style unavailable.');
     }
   }
 
   @override
   void dispose() {
+    _gpsRefreshTimer?.cancel();
     _searchDebounce?.cancel();
+    _searchFocus.removeListener(_onSearchFocusChanged);
+    _searchFocus.dispose();
     searchController.dispose();
-    _highlightTimer?.cancel();
     _incidentSub?.cancel();
     _navigationSub?.cancel();
     _votesSub?.cancel();
@@ -217,12 +310,13 @@ class _MapScreenState extends State<MapScreen> {
     policeIcon = await _safeLoadIcon("assets/icons/police.png");
     hospitalIcon = await _safeLoadIcon("assets/icons/hospital.png");
     fireIcon = await _safeLoadIcon("assets/icons/firestation.png");
+    if (mounted) _rebuildPlaceMarkers();
   }
 
   Future<BitmapDescriptor> _safeLoadIcon(String path) async {
     try {
       return await BitmapDescriptor.asset(
-        const ImageConfiguration(size: Size(46, 46)),
+        const ImageConfiguration(size: Size(30, 30)),
         path,
       );
     } catch (e) {
@@ -265,7 +359,7 @@ class _MapScreenState extends State<MapScreen> {
 
     try {
       final icon = await BitmapDescriptor.asset(
-        const ImageConfiguration(size: Size(48, 48)),
+        const ImageConfiguration(size: Size(34, 34)),
         assetPath,
       );
       _incidentIconCache[category] = icon;
@@ -281,26 +375,102 @@ class _MapScreenState extends State<MapScreen> {
   // Realtime Firestore incidents
   // ===============================
   void _listenIncidents() {
-    _incidentSub = firestore.collection("reports").snapshots().listen((
-      snapshot,
-    ) {
-      incidentDocs = snapshot.docs;
-      _rawIncidents = IncidentModel.listFromDocs(snapshot.docs);
-      _applyIncidentStatus();
-    }, onError: (e) => debugPrint("incident stream error: $e"));
-    // "Still there / Cleared" answers -> active or cleared at run time.
-    _votesSub = IncidentStatusService.watchVotes().listen((v) {
-      _votes = v;
-      _applyIncidentStatus();
-    }, onError: (e) => debugPrint("incident_updates stream error: $e"));
+    _incidentSub = firestore
+        .collection("reports")
+        .snapshots(includeMetadataChanges: true)
+        .listen(
+          (snapshot) {
+            if (!mounted) return;
+
+            _reportsReady = !snapshot.metadata.isFromCache;
+
+            final docs = snapshot.docs.where((doc) {
+              final data = doc.data();
+
+              if (!_allowRouteTests && data['isTest'] == true) {
+                return false;
+              }
+
+              if (!SafetyScoreService.isPublicReport(data)) {
+                return false;
+              }
+
+              final lat = data['latitude'];
+              final lng = data['longitude'];
+
+              return lat is num &&
+                  lng is num &&
+                  lat.isFinite &&
+                  lng.isFinite &&
+                  lat.abs() <= 90 &&
+                  lng.abs() <= 180;
+            }).toList();
+
+            incidentDocs = docs;
+            final models = <IncidentModel>[];
+            for (final doc in docs) {
+              try {
+                final model = IncidentModel.tryFromDoc(doc);
+                if (model != null &&
+                    model.latitude.isFinite &&
+                    model.longitude.isFinite &&
+                    model.latitude.abs() <= 90 &&
+                    model.longitude.abs() <= 180) {
+                  models.add(model);
+                }
+              } catch (_) {
+                // Skip malformed legacy reports, as on Home.
+              }
+            }
+            _rawIncidents = models;
+
+            _applyIncidentStatus();
+          },
+          onError: (Object error) {
+            debugPrint("incident stream error: $error");
+
+            if (!mounted) return;
+
+            setState(() {
+              _reportsReady = false;
+              areaSafety = null;
+            });
+            _rescoreRoutes();
+          },
+        );
+
+    _votesSub = IncidentStatusService.watchVotes().listen(
+      (votes) {
+        if (!mounted) return;
+
+        _votes = votes;
+        _clearanceAvailable = true;
+
+        _applyIncidentStatus();
+      },
+      onError: (Object error) {
+        debugPrint("incident clearance unavailable: $error");
+
+        if (!mounted) return;
+
+        _votes = {};
+        _clearanceAvailable = false;
+
+        _applyIncidentStatus();
+      },
+    );
   }
 
   /// Raw reports + answers -> incidents with active / cleared status.
   void _applyIncidentStatus() {
-    incidents = IncidentStatusService.applyStatus(_rawIncidents, _votes);
+    incidents = _clearanceAvailable
+        ? IncidentStatusService.applyStatus(_rawIncidents, _votes)
+        : List<IncidentModel>.of(_rawIncidents);
     _clearedIds = {
       for (final i in _rawIncidents)
-        if (IncidentStatusService.clearedByVotes(i, _votes[i.id])) i.id,
+        if (_clearanceAvailable &&
+            IncidentStatusService.clearedByVotes(i, _votes[i.id]))
+          i.id,
     };
     _rebuildIncidentMarkers();
     _recomputeAreaSafety();
@@ -319,6 +489,7 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _rebuildIncidentMarkers() async {
+    final generation = ++_markerGeneration;
     final filtered = <Map<String, dynamic>>[];
 
     for (var doc in incidentDocs) {
@@ -361,7 +532,8 @@ class _MapScreenState extends State<MapScreen> {
 
         newMarkers.add(
           Marker(
-            markerId: MarkerId("incident_${entry.key}"),
+            markerId: MarkerId("incident_${data['_docId']}"),
+            consumeTapEvents: true,
             position: LatLng(lat, lng),
             icon: icon,
             alpha: cleared ? 0.85 : 1.0,
@@ -394,30 +566,51 @@ class _MapScreenState extends State<MapScreen> {
         newMarkers.add(
           Marker(
             markerId: MarkerId("cluster_${entry.key}"),
+            anchor: const Offset(0.5, 0.5),
+            consumeTapEvents: true,
             position: clusterTarget,
             icon: clusterIcon,
-            onTap: () => moveCamera(clusterTarget, currentZoom + 2),
+            onTap: () {
+              if (currentZoom >= 19) {
+                _showLocationSheet(
+                  clusterTarget,
+                  '${group.length} incident reports',
+                  group
+                      .map(
+                        (item) =>
+                            '${item["category"] ?? "Incident"}: ${item["description"] ?? ""}',
+                      )
+                      .join('\n'),
+                );
+              } else {
+                moveCamera(clusterTarget, math.min(currentZoom + 2, 20.0));
+              }
+            },
           ),
         );
       }
     }
 
+    if (!mounted || generation != _markerGeneration) return;
     incidentMarkers = newMarkers;
     _rebuildAllMarkers();
   }
 
-  Future<BitmapDescriptor> _createClusterIcon(int count) async {
-    final cacheKey = count > 99 ? 100 : count;
+  Future<BitmapDescriptor> _createClusterIcon(
+    int count, {
+    Color color = const Color(0xffC2413B),
+  }) async {
+    final cacheKey = '${color.toARGB32()}:${count > 99 ? 100 : count}';
 
     if (_clusterIconCache.containsKey(cacheKey)) {
       return _clusterIconCache[cacheKey]!;
     }
 
-    const double size = 120;
+    const double size = 96;
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, size, size));
 
-    final fillPaint = Paint()..color = const Color(0xffE53935);
+    final fillPaint = Paint()..color = color;
     canvas.drawCircle(const Offset(size / 2, size / 2), size / 2, fillPaint);
 
     final borderPaint = Paint()
@@ -434,8 +627,8 @@ class _MapScreenState extends State<MapScreen> {
     final textPainter = TextPainter(
       text: TextSpan(
         text: label,
-        style: const TextStyle(
-          fontSize: 36,
+        style: TextStyle(
+          fontSize: count > 99 ? 30 : 38,
           color: Colors.white,
           fontWeight: FontWeight.bold,
         ),
@@ -448,14 +641,17 @@ class _MapScreenState extends State<MapScreen> {
       Offset((size - textPainter.width) / 2, (size - textPainter.height) / 2),
     );
 
-    final image = await recorder.endRecording().toImage(
-      size.toInt(),
-      size.toInt(),
-    );
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(size.toInt(), size.toInt());
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    final bytes = byteData!.buffer.asUint8List();
+    final bytes = byteData!.buffer.asUint8List(
+      byteData.offsetInBytes,
+      byteData.lengthInBytes,
+    );
 
-    final descriptor = BitmapDescriptor.bytes(bytes);
+    image.dispose();
+    picture.dispose();
+    final descriptor = BitmapDescriptor.bytes(bytes, width: 34, height: 34);
     _clusterIconCache[cacheKey] = descriptor;
     return descriptor;
   }
@@ -471,7 +667,7 @@ class _MapScreenState extends State<MapScreen> {
     if (searchedMarker != null) combined.add(searchedMarker!);
     if (focusedMarker != null) combined.add(focusedMarker!);
 
-    if (!mounted) return;
+    if (!mounted || setEquals(markers, combined)) return;
     setState(() {
       markers = combined;
     });
@@ -488,149 +684,339 @@ class _MapScreenState extends State<MapScreen> {
   // ===============================
   // getCurrentLocation
   // ===============================
-  Future<void> getCurrentLocation() async {
+  Future<void> getCurrentLocation({bool userInitiated = false}) async {
+    if (!mounted || _locating || isNavigating) return;
+    if (_usesDashboard) {
+      if (widget.dashboardLocating) return;
+      setState(() => _locating = true);
+      try {
+        await widget.refreshDashboardLocation!();
+        if (mounted && userInitiated) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !widget.active) return;
+            final p = widget.dashboardPosition;
+            if (p != null && widget.dashboardLocationFresh) {
+              moveCamera(LatLng(p.latitude, p.longitude), 16);
+            } else {
+              _mapSnack(widget.dashboardLocationMessage);
+            }
+          });
+        }
+      } finally {
+        if (mounted) setState(() => _locating = false);
+      }
+      return;
+    }
+    setState(() => _locating = true);
     try {
-      bool enabled = await Geolocator.isLocationServiceEnabled();
-      if (!enabled) return;
-
-      LocationPermission permission = await Geolocator.checkPermission();
-
-      if (permission == LocationPermission.denied) {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (!mounted) return;
+        _clearMapLocation();
+        if (mounted && userInitiated) {
+          _mapSnack('Turn on device location and retry.');
+        }
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied &&
+          (!_locationPermissionRequested || userInitiated)) {
+        _locationPermissionRequested = true;
         permission = await Geolocator.requestPermission();
       }
-
-      if (permission == LocationPermission.denied) return;
-      if (permission == LocationPermission.deniedForever) return;
-
-      // FAST START: show the map immediately at the phone's last known
-      // location, then refine with a fresh high-accuracy GPS fix below.
-      try {
-        final last = await Geolocator.getLastKnownPosition();
-        if (last != null && currentPosition == null) {
-          currentPosition = last;
-          meMarker = Marker(
-            markerId: const MarkerId("me"),
-            position: LatLng(last.latitude, last.longitude),
-            icon: BitmapDescriptor.defaultMarkerWithHue(
-              BitmapDescriptor.hueAzure,
-            ),
-            infoWindow: const InfoWindow(title: "You are here"),
-          );
-          _rebuildAllMarkers();
-          _recomputeAreaSafety();
-          if (mounted) setState(() => loading = false);
-          moveCamera(LatLng(last.latitude, last.longitude), 16);
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+        _clearMapLocation();
+        if (mounted && userInitiated) {
+          _mapSnack('Allow SafeCity location access in Settings.');
         }
-      } catch (_) {}
-
-      currentPosition = await Geolocator.getCurrentPosition(
+        return;
+      }
+      if (currentPosition == null) {
+        try {
+          final cached = await Geolocator.getLastKnownPosition();
+          if (cached != null && mounted) {
+            _setMapPosition(cached, fresh: false);
+          }
+        } catch (_) {}
+      }
+      final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
           timeLimit: Duration(seconds: 15),
         ),
       );
-
-      meMarker = Marker(
-        markerId: const MarkerId("me"),
-        position: LatLng(currentPosition!.latitude, currentPosition!.longitude),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-        infoWindow: const InfoWindow(title: "You are here"),
+      if (!mounted) return;
+      _setMapPosition(
+        position,
+        fresh: true,
+        recenter: userInitiated || currentPosition == null,
       );
-
-      _rebuildAllMarkers();
-      _recomputeAreaSafety();
-
-      moveCamera(
-        LatLng(currentPosition!.latitude, currentPosition!.longitude),
-        16,
-      );
+      unawaited(loadNearbyPlaces());
     } catch (e) {
-      debugPrint("getCurrentLocation error: $e");
-    } finally {
       if (mounted) {
-        setState(() => loading = false);
+        final p = currentPosition;
+        if (p == null ||
+            DateTime.now().difference(p.timestamp) >
+                const Duration(minutes: 5)) {
+          _locationFresh = false;
+        }
+        _recomputeAreaSafety();
       }
+      debugPrint('MAP GPS ERROR: ${e.runtimeType}');
+      if (mounted && userInitiated) {
+        _mapSnack('Could not get a fresh GPS fix. Retry outdoors.');
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
     }
+  }
 
-    await loadNearbyPlaces();
+  void _clearMapLocation() {
+    currentPosition = null;
+    _locationFresh = false;
+    meMarker = null;
+    _rebuildAllMarkers();
+    _recomputeAreaSafety();
+  }
+
+  void _setMapPosition(
+    Position position, {
+    required bool fresh,
+    bool recenter = true,
+  }) {
+    currentPosition = position;
+    _locationFresh = fresh;
+    final target = LatLng(position.latitude, position.longitude);
+    meMarker = Marker(
+      markerId: const MarkerId('me'),
+      position: target,
+      icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+      infoWindow: InfoWindow(
+        title: fresh ? 'You are here' : 'Last known location',
+      ),
+    );
+    _rebuildAllMarkers();
+    _recomputeAreaSafety();
+    if (recenter &&
+        widget.focusLat == null &&
+        routeOptions.isEmpty &&
+        !_searchActive &&
+        searchedMarker == null) {
+      moveCamera(target, 16);
+    }
   }
 
   // ===============================
   // Nearby Places (zoom-gated visibility)
   // ===============================
   Future<void> loadNearbyPlaces() async {
-    if (currentPosition == null) return;
-    if (placesLoaded) return;
-    placesLoaded = true;
-
+    final origin = currentPosition;
+    if (origin == null || !_locationFresh || _loadingPlaces) return;
+    final previous = _nearbyOrigin;
+    final loadedAt = _nearbyLoadedAt;
+    if (placesLoaded &&
+        previous != null &&
+        loadedAt != null &&
+        Geolocator.distanceBetween(
+              previous.latitude,
+              previous.longitude,
+              origin.latitude,
+              origin.longitude,
+            ) <
+            1500 &&
+        DateTime.now().difference(loadedAt) < const Duration(minutes: 10)) {
+      return;
+    }
+    _loadingPlaces = true;
     try {
-      policePlaces = await placesService.nearbyPlaces(
-        latitude: currentPosition!.latitude,
-        longitude: currentPosition!.longitude,
-        type: "police",
-      );
-      hospitalPlaces = await placesService.nearbyPlaces(
-        latitude: currentPosition!.latitude,
-        longitude: currentPosition!.longitude,
-        type: "hospital",
-      );
-      firePlaces = await placesService.nearbyPlaces(
-        latitude: currentPosition!.latitude,
-        longitude: currentPosition!.longitude,
-        type: "fire_station",
-      );
-
-      _rebuildPlaceMarkers();
+      var completed = 0;
+      final groups = <List<dynamic>>[];
+      for (final type in ['police', 'hospital', 'fire_station']) {
+        if (!mounted) return;
+        try {
+          final group = await placesService
+              .nearbyPlaces(
+                latitude: origin.latitude,
+                longitude: origin.longitude,
+                type: type,
+              )
+              .timeout(const Duration(seconds: 45));
+          groups.add(group);
+          completed++;
+        } catch (e) {
+          debugPrint('Nearby $type error: ${e.runtimeType}');
+          groups.add([]);
+        }
+      }
+      if (!mounted) return;
+      final latest = currentPosition;
+      if (latest == null ||
+          Geolocator.distanceBetween(
+                latest.latitude,
+                latest.longitude,
+                origin.latitude,
+                origin.longitude,
+              ) >=
+              1500) {
+        return;
+      }
+      policePlaces = groups[0];
+      hospitalPlaces = groups[1];
+      firePlaces = groups[2];
+      placesLoaded = completed == 3;
+      _nearbyOrigin = origin;
+      _nearbyLoadedAt = DateTime.now();
+      await _rebuildPlaceMarkers();
     } catch (e) {
-      debugPrint("loadNearbyPlaces error: $e");
+      placesLoaded = false;
+      debugPrint('loadNearbyPlaces error: ${e.runtimeType}');
+    } finally {
+      _loadingPlaces = false;
     }
   }
 
-  void _rebuildPlaceMarkers() {
-    final Set<Marker> newPlaceMarkers = {};
-
-    final showAll = currentZoom >= 14;
-    if (showAll || _highlight == "Police Station") {
-      newPlaceMarkers.addAll(
-        _markersFromPlaces(policePlaces, policeIcon, "police"),
+  Future<void> _rebuildPlaceMarkers() async {
+    final generation = ++_placeMarkerGeneration;
+    final result = <Marker>{};
+    final showAll =
+        _showEmergencyPlaces && currentZoom >= 15 && selectedFilter == 'All';
+    if (showAll || _highlight == 'Police Station') {
+      result.addAll(
+        await _markersFromPlaces(policePlaces, policeIcon, 'police'),
       );
     }
-    if (showAll || _highlight == "Hospital") {
-      newPlaceMarkers.addAll(
-        _markersFromPlaces(hospitalPlaces, hospitalIcon, "hospital"),
+    if (showAll || _highlight == 'Hospital') {
+      result.addAll(
+        await _markersFromPlaces(hospitalPlaces, hospitalIcon, 'hospital'),
       );
     }
-    if (showAll || _highlight == "Fire Station") {
-      newPlaceMarkers.addAll(_markersFromPlaces(firePlaces, fireIcon, "fire"));
+    if (showAll || _highlight == 'Fire Station') {
+      result.addAll(await _markersFromPlaces(firePlaces, fireIcon, 'fire'));
     }
-
-    placeMarkers = newPlaceMarkers;
+    if (!mounted || generation != _placeMarkerGeneration) return;
+    placeMarkers = result;
     _rebuildAllMarkers();
   }
 
-  Set<Marker> _markersFromPlaces(
+  Future<Set<Marker>> _markersFromPlaces(
     List<dynamic> places,
     BitmapDescriptor? icon,
     String prefix,
-  ) {
-    final Set<Marker> result = {};
+  ) async {
+    final buckets = <String, List<Map<String, dynamic>>>{};
+    final zoom = currentZoom;
+    final cell = zoom >= 19
+        ? 0.00015
+        : zoom >= 17
+        ? 0.0006
+        : 0.003;
+    final seen = <String>{};
+    for (final raw in places) {
+      if (raw is! Map) continue;
+      final place = Map<String, dynamic>.from(raw);
+      final geometry = place['geometry'];
+      final location = geometry is Map ? geometry['location'] : null;
+      if (location is! Map) continue;
+      final lat = location['lat'];
+      final lng = location['lng'];
+      if (lat is! num ||
+          lng is! num ||
+          !lat.isFinite ||
+          !lng.isFinite ||
+          lat.abs() > 90 ||
+          lng.abs() > 180) {
+        continue;
+      }
+      final id = (place['place_id'] ?? '$prefix:$lat:$lng').toString();
+      if (!seen.add(id)) continue;
+      final key = '${(lat / cell).floor()}:${(lng / cell).floor()}';
+      buckets.putIfAbsent(key, () => []).add(place);
+    }
+    final result = <Marker>{};
+    for (final entry in buckets.entries) {
+      final group = entry.value;
+      final place = group.first;
+      final loc = place['geometry']['location'];
+      final p = LatLng(
+        (loc['lat'] as num).toDouble(),
+        (loc['lng'] as num).toDouble(),
+      );
+      if (group.length == 1) {
+        result.add(
+          Marker(
+            markerId: MarkerId('${prefix}_${place['place_id'] ?? entry.key}'),
+            position: p,
+            consumeTapEvents: true,
+            icon: icon ?? BitmapDescriptor.defaultMarker,
+            onTap: () => _onPlaceMarkerTap(place),
+          ),
+        );
+      } else {
+        final countIcon = await _createClusterIcon(
+          group.length,
+          color: const Color(0xff2563EB),
+        );
+        result.add(
+          Marker(
+            markerId: MarkerId('emergency_${prefix}_${entry.key}'),
+            position: p,
+            anchor: const Offset(0.5, 0.5),
+            consumeTapEvents: true,
+            icon: countIcon,
+            onTap: () {
+              if (currentZoom < 19) {
+                moveCamera(p, math.min(currentZoom + 2, 20.0));
+              } else {
+                _showEmergencyGroup(group);
+              }
+            },
+          ),
+        );
+      }
+    }
+    return result;
+  }
 
-    for (var place in places) {
-      final lat = (place["geometry"]["location"]["lat"] as num).toDouble();
-      final lng = (place["geometry"]["location"]["lng"] as num).toDouble();
-      final placeId = place["place_id"] ?? "${prefix}_$lat$lng";
-
-      result.add(
-        Marker(
-          markerId: MarkerId("${prefix}_$placeId"),
-          position: LatLng(lat, lng),
-          icon: icon ?? BitmapDescriptor.defaultMarker,
-          onTap: () => _onPlaceMarkerTap(place),
+  Future<void> _showEmergencyGroup(List<Map<String, dynamic>> group) async {
+    if (!mounted || _sheetOpen || isNavigating) return;
+    _sheetOpen = true;
+    Map<String, dynamic>? chosen;
+    try {
+      chosen = await showModalBottomSheet<Map<String, dynamic>>(
+        context: context,
+        backgroundColor: Colors.white,
+        builder: (c) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const ListTile(
+                title: Text(
+                  'Nearby emergency places',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              for (final place in group)
+                ListTile(
+                  leading: const Icon(
+                    Icons.local_hospital_outlined,
+                    color: _mapBlue,
+                  ),
+                  title: Text((place['name'] ?? 'Emergency place').toString()),
+                  subtitle: Text(
+                    (place['formatted_address'] ?? place['vicinity'] ?? '')
+                        .toString(),
+                  ),
+                  onTap: () => Navigator.pop(c, place),
+                ),
+            ],
+          ),
         ),
       );
+    } finally {
+      _sheetOpen = false;
     }
-
-    return result;
+    if (mounted && chosen != null) _onPlaceMarkerTap(chosen);
   }
 
   void _onPlaceMarkerTap(dynamic place) {
@@ -647,60 +1033,105 @@ class _MapScreenState extends State<MapScreen> {
   Timer? _searchDebounce;
   int _searchToken = 0;
 
-  Future<void> searchLocation(String value) async {
+  void _onSearchFocusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _closeMapSearch() {
     _searchDebounce?.cancel();
-    final token = ++_searchToken;
-    if (value.trim().length < 2) {
-      setState(() {
-        searchResults = [];
-        searching = false;
-      });
-      return;
-    }
-    _searchDebounce = Timer(const Duration(milliseconds: 450), () async {
-      if (!mounted || token != _searchToken) return;
-      setState(() => searching = true);
-      final result = await placesService.searchPlaces(value.trim());
-      if (!mounted || token != _searchToken) return;
-      setState(() {
-        searchResults = result;
-        searching = false;
-      });
+    _searchToken++;
+    searchController.clear();
+    _searchFocus.unfocus();
+    if (!mounted) return;
+    setState(() {
+      searchResults = [];
+      searching = false;
+      _searchError = null;
     });
   }
 
-  Future<void> _onSearchResultTap(Map<String, dynamic> item) async {
+  void searchLocation(String value, {bool immediate = false}) {
     _searchDebounce?.cancel();
-    _searchToken++; // ignore any answer still on its way
-    searching = false;
-    // Free-search result (no place_id): just drop a pin and show the sheet.
-    if (item["lat"] is num && item["lng"] is num) {
-      final p = LatLng(
-        (item["lat"] as num).toDouble(),
-        (item["lng"] as num).toDouble(),
-      );
-      final title = (item["description"] ?? "Searched location").toString();
-      searchController.clear();
-      FocusScope.of(context).unfocus();
-      setState(() => searchResults = []);
+    final token = ++_searchToken;
+    final query = value.trim();
+    _placeRequest++;
+
+    if (!mounted) return;
+    setState(() {
+      searchResults = [];
+      _searchError = null;
+      searching = query.length >= 2;
+    });
+
+    if (query.length < 2) return;
+
+    _searchDebounce = Timer(
+      immediate ? Duration.zero : const Duration(milliseconds: 550),
+      () async {
+        if (!mounted || token != _searchToken) return;
+        debugPrint('MAP SEARCH START: ${query.length} characters');
+        try {
+          final result = await placesService
+              .searchPlaces(query, throwOnUnavailable: true)
+              .timeout(const Duration(seconds: 18));
+          if (!mounted || token != _searchToken) return;
+          setState(() {
+            searchResults = result.whereType<Map<String, dynamic>>().toList();
+            searching = false;
+          });
+          debugPrint('MAP SEARCH RESULTS: ${searchResults.length}');
+        } on TimeoutException {
+          if (!mounted || token != _searchToken) return;
+          setState(() {
+            searching = false;
+            _searchError = 'Search timed out. Tap Retry to try again.';
+          });
+          debugPrint('MAP SEARCH TIMEOUT');
+        } catch (error) {
+          if (!mounted || token != _searchToken) return;
+          setState(() {
+            searching = false;
+            _searchError = 'Search unavailable. Check your internet and retry.';
+          });
+          debugPrint('MAP SEARCH ERROR: ${error.runtimeType}');
+        }
+      },
+    );
+  }
+
+  Future<void> _onSearchResultTap(Map<String, dynamic> item) async {
+    if (!mounted) return;
+    _placeRequest++;
+    _closeMapSearch();
+
+    final lat = item['lat'];
+    final lng = item['lng'];
+
+    if (lat is num &&
+        lng is num &&
+        lat.isFinite &&
+        lng.isFinite &&
+        lat.abs() <= 90 &&
+        lng.abs() <= 180) {
+      final p = LatLng(lat.toDouble(), lng.toDouble());
+      final title = (item['description'] ?? 'Searched location').toString();
       searchedMarker = Marker(
-        markerId: const MarkerId("searched"),
+        markerId: const MarkerId('searched'),
         position: p,
         icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
         infoWindow: InfoWindow(title: title),
       );
       _rebuildAllMarkers();
       moveCamera(p, 16);
-      _showLocationSheet(p, title, "");
+      _showLocationSheet(p, title, '');
       return;
     }
 
-    final placeId = item["place_id"] ?? "";
-    searchController.clear();
-    setState(() => searchResults = []);
-
-    if (placeId.isEmpty) return;
-
+    final placeId = (item['place_id'] ?? '').toString();
+    if (placeId.isEmpty) {
+      _mapSnack('Location details unavailable. Try another result.');
+      return;
+    }
     await _selectPlace(placeId);
   }
 
@@ -708,167 +1139,221 @@ class _MapScreenState extends State<MapScreen> {
   // Unified place selection (search result OR marker tap)
   // ===============================
   Future<void> _selectPlace(String placeId) async {
-    final place = await placesService.getPlaceDetails(placeId);
-    if (place == null) return;
-
-    final lat = (place["geometry"]["location"]["lat"] as num).toDouble();
-    final lng = (place["geometry"]["location"]["lng"] as num).toDouble();
-
-    searchedMarker = Marker(
-      markerId: const MarkerId("searched"),
-      position: LatLng(lat, lng),
-      icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-      infoWindow: InfoWindow(
-        title: place["name"] ?? "",
-        snippet: place["formatted_address"] ?? "",
-      ),
-    );
-
-    _rebuildAllMarkers();
-    moveCamera(LatLng(lat, lng), 17);
-
-    if (currentPosition != null) {
-      await getDirections(destinationLat: lat, destinationLng: lng);
+    final request = ++_placeRequest;
+    try {
+      final place = await placesService
+          .getPlaceDetails(placeId)
+          .timeout(const Duration(seconds: 25));
+      if (!mounted || request != _placeRequest || isNavigating) return;
+      final location = place?['geometry']?['location'];
+      final lat = location?['lat'];
+      final lng = location?['lng'];
+      if (place == null ||
+          lat is! num ||
+          lng is! num ||
+          !lat.isFinite ||
+          !lng.isFinite ||
+          lat.abs() > 90 ||
+          lng.abs() > 180) {
+        _mapSnack('Location details unavailable. Try another result.');
+        return;
+      }
+      final p = LatLng(lat.toDouble(), lng.toDouble());
+      final title = (place['name'] ?? 'Selected place').toString();
+      searchedMarker = Marker(
+        markerId: const MarkerId('searched'),
+        position: p,
+        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+        infoWindow: InfoWindow(title: title),
+      );
+      _rebuildAllMarkers();
+      moveCamera(p, 16);
+      _showLocationSheet(
+        p,
+        title,
+        (place['formatted_address'] ?? place['vicinity'] ?? '').toString(),
+        phone: place['formatted_phone_number']?.toString(),
+      );
+    } catch (e) {
+      if (mounted && request == _placeRequest) {
+        _mapSnack('Could not load place details. Please retry.');
+      }
     }
-
-    if (!mounted) return;
-
-    final phone = place["formatted_phone_number"];
-
-    await showPlaceDetailsSheet(
-      context: context,
-      place: place,
-      distanceText: distanceText,
-      durationText: durationText,
-      onNavigate: startNavigation,
-      onCall: phone != null ? () => _callNumber(phone) : null,
-    );
   }
 
   // ===============================
   // Directions
   // ===============================
-  Future<void> getDirections({
+  Future<bool> getDirections({
     required double destinationLat,
     required double destinationLng,
     List<List<double>> extraAvoid = const [], // e.g. new incident ahead
     bool quiet = false, // re-route while navigating: no camera jump / snack
   }) async {
-    destinationLatLng = LatLng(destinationLat, destinationLng);
-    if (routeOptions.isEmpty && !isNavigating) {
-      _cameraBeforeRoute = _lastCamera; // map state before the route
+    if (!mounted || _routeLoading) return false;
+    if (currentPosition == null ||
+        (!_locationFresh && !_simulating) ||
+        DateTime.now().difference(currentPosition!.timestamp) >
+            const Duration(minutes: 5)) {
+      if (!quiet) {
+        _mapSnack('Refresh your current location before getting directions.');
+      }
+      return false;
     }
-
-    if (currentPosition == null) {
-      _mapSnack("Your location isn't available yet — try again in a moment");
-      return;
-    }
-
-    Map<String, dynamic>? response;
+    final request = ++_routeRequest;
+    final origin = currentPosition!;
+    setState(() {
+      _routeLoading = true;
+      if (!quiet && !isNavigating) {
+        routeOptions = [];
+        polylines = {};
+        selectedRouteIndex = 0;
+        distanceText = '';
+        durationText = '';
+        destinationLatLng = null;
+      }
+    });
     try {
-      response = await directionsService.getDirections(
-        originLat: currentPosition!.latitude,
-        originLng: currentPosition!.longitude,
-        destLat: destinationLat,
-        destLng: destinationLng,
-        alternatives: true, // M5: get all candidate routes
-        // M5: serious incidents on the way -> extra routes around them
-        avoid: [
-          ...extraAvoid,
-          ...SafetyScoreService.hotspotsBetween(
-            oLat: currentPosition!.latitude,
-            oLng: currentPosition!.longitude,
-            dLat: destinationLat,
-            dLng: destinationLng,
-            incidents: incidents,
+      if (routeOptions.isEmpty && !isNavigating) {
+        _cameraBeforeRoute = _lastCamera; // map state before the route
+      }
+
+      Map<String, dynamic>? response;
+      try {
+        response = await directionsService
+            .getDirections(
+              originLat: origin.latitude,
+              originLng: origin.longitude,
+              destLat: destinationLat,
+              destLng: destinationLng,
+              alternatives: true, // M5: get all candidate routes
+              // M5: serious incidents on the way -> extra routes around them
+              avoid: [
+                ...extraAvoid,
+                ...SafetyScoreService.hotspotsBetween(
+                  oLat: origin.latitude,
+                  oLng: origin.longitude,
+                  dLat: destinationLat,
+                  dLng: destinationLng,
+                  incidents: incidents,
+                ),
+              ],
+            )
+            .timeout(const Duration(seconds: 25));
+        // Fallback: some requests fail with alternatives -> try single route.
+        response ??= await directionsService
+            .getDirections(
+              originLat: origin.latitude,
+              originLng: origin.longitude,
+              destLat: destinationLat,
+              destLng: destinationLng,
+            )
+            .timeout(const Duration(seconds: 15));
+      } catch (e) {
+        debugPrint("getDirections error: $e");
+      }
+
+      if (!mounted || request != _routeRequest) return false;
+      if (response == null) {
+        _mapSnack(
+          "Couldn't get directions. Check your internet and try again.",
+        );
+        return false;
+      }
+
+      // ---- Build + score every alternative route ----
+      final options = <_RouteOption>[];
+      final polylinePoints = PolylinePoints();
+
+      for (final route in response["routes"]) {
+        final leg = route["legs"][0];
+        final decoded = polylinePoints.decodePolyline(
+          route["overview_polyline"]["points"],
+        );
+        final pts = decoded
+            .map((p) => LatLng(p.latitude, p.longitude))
+            .toList();
+        if (pts.length < 2) continue;
+
+        options.add(
+          _RouteOption(
+            points: pts,
+            distanceText: leg["distance"]["text"],
+            durationText: leg["duration"]["text"],
+            durationSeconds: (leg["duration"]["value"] as num?)?.toInt() ?? 0,
+            summary: (route["summary"] ?? "").toString(),
+            safety: SafetyScoreService.scoreRoute(
+              points: pts.map((p) => [p.latitude, p.longitude]).toList(),
+              incidents: incidents,
+            ),
           ),
-        ],
-      );
-      // Fallback: some requests fail with alternatives -> try single route.
-      response ??= await directionsService.getDirections(
-        originLat: currentPosition!.latitude,
-        originLng: currentPosition!.longitude,
-        destLat: destinationLat,
-        destLng: destinationLng,
-      );
+        );
+      }
+
+      if (options.isEmpty) {
+        _mapSnack("No route returned for this destination.");
+        return false;
+      }
+      destinationLatLng = LatLng(destinationLat, destinationLng);
+
+      routeOptions = options;
+      selectedRouteIndex = _reportsReady
+          ? _safestRouteIndex()
+          : _fastestRouteIndex();
+      _drawRoutes();
+      if (quiet) return true;
+
+      if (mapController != null) {
+        final swLat = origin.latitude < destinationLat
+            ? origin.latitude
+            : destinationLat;
+        final swLng = origin.longitude < destinationLng
+            ? origin.longitude
+            : destinationLng;
+        final neLat = origin.latitude > destinationLat
+            ? origin.latitude
+            : destinationLat;
+        final neLng = origin.longitude > destinationLng
+            ? origin.longitude
+            : destinationLng;
+
+        final bounds = LatLngBounds(
+          southwest: LatLng(swLat, swLng),
+          northeast: LatLng(neLat, neLng),
+        );
+
+        mapController!.animateCamera(CameraUpdate.newLatLngBounds(bounds, 80));
+      }
+
+      if (routeOptions.length > 1 && mounted) {
+        final best = routeOptions[selectedRouteIndex];
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            // Floating above the ETA card so it never covers Cancel/Start.
+            behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.all(12),
+            duration: const Duration(seconds: 3),
+            content: Text(
+              "${!_reportsReady
+                  ? "Route selected; safety data unavailable"
+                  : selectedRouteIndex == _fastestRouteIndex()
+                  ? "Fastest route selected"
+                  : "Lower estimated risk route selected"} "
+              "${_reportsReady ? "(estimated score ${best.safety.score}/100). " : ""}Tap Routes to switch.",
+            ),
+          ),
+        );
+      }
+      return true;
     } catch (e) {
-      debugPrint("getDirections error: $e");
-    }
-
-    if (response == null) {
-      _mapSnack("Couldn't get directions. Check your internet and try again.");
-      return;
-    }
-
-    // ---- Build + score every alternative route ----
-    final options = <_RouteOption>[];
-    final polylinePoints = PolylinePoints();
-
-    for (final route in response["routes"]) {
-      final leg = route["legs"][0];
-      final decoded = polylinePoints.decodePolyline(
-        route["overview_polyline"]["points"],
-      );
-      final pts = decoded.map((p) => LatLng(p.latitude, p.longitude)).toList();
-
-      options.add(
-        _RouteOption(
-          points: pts,
-          distanceText: leg["distance"]["text"],
-          durationText: leg["duration"]["text"],
-          durationSeconds: (leg["duration"]["value"] as num?)?.toInt() ?? 0,
-          summary: (route["summary"] ?? "").toString(),
-          safety: SafetyScoreService.scoreRoute(
-            points: pts.map((p) => [p.latitude, p.longitude]).toList(),
-            incidents: incidents,
-          ),
-        ),
-      );
-    }
-
-    if (options.isEmpty) return;
-
-    routeOptions = options;
-    selectedRouteIndex = _safestRouteIndex();
-    _drawRoutes();
-    if (quiet) return;
-
-    if (mapController != null) {
-      final swLat = currentPosition!.latitude < destinationLat
-          ? currentPosition!.latitude
-          : destinationLat;
-      final swLng = currentPosition!.longitude < destinationLng
-          ? currentPosition!.longitude
-          : destinationLng;
-      final neLat = currentPosition!.latitude > destinationLat
-          ? currentPosition!.latitude
-          : destinationLat;
-      final neLng = currentPosition!.longitude > destinationLng
-          ? currentPosition!.longitude
-          : destinationLng;
-
-      final bounds = LatLngBounds(
-        southwest: LatLng(swLat, swLng),
-        northeast: LatLng(neLat, neLng),
-      );
-
-      mapController!.animateCamera(CameraUpdate.newLatLngBounds(bounds, 80));
-    }
-
-    if (routeOptions.length > 1 && mounted) {
-      final best = routeOptions[selectedRouteIndex];
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          // Floating above the ETA card so it never covers Cancel/Start.
-          behavior: SnackBarBehavior.floating,
-          margin: const EdgeInsets.fromLTRB(15, 0, 15, 230),
-          duration: const Duration(seconds: 3),
-          content: Text(
-            "${selectedRouteIndex == _fastestRouteIndex() ? "Fastest route is also safe enough" : "Safer route selected"} "
-            "(safety ${best.safety.score}/100). Tap a grey route to switch.",
-          ),
-        ),
-      );
+      if (mounted && request == _routeRequest) {
+        _mapSnack('Unable to calculate a route. Try again.');
+      }
+      return false;
+    } finally {
+      if (mounted && request == _routeRequest) {
+        setState(() => _routeLoading = false);
+      }
     }
   }
 
@@ -880,122 +1365,145 @@ class _MapScreenState extends State<MapScreen> {
   /// Tap anywhere on the map (or on an incident) -> sheet with distance,
   /// "Get directions" (route + distance/ETA card).
   void _onMapTap(LatLng p) {
-    if (searchResults.isNotEmpty) {
-      setState(() => searchResults = []);
-      FocusScope.of(context).unfocus();
-      return;
-    }
-    if (isNavigating) return;
-
+    if (!mounted || isNavigating || _sheetOpen) return;
+    if (kDebugMode) debugPrint('MAP TAP RECEIVED');
+    _placeRequest++;
+    _closeMapSearch();
     searchedMarker = Marker(
-      markerId: const MarkerId("searched"),
+      markerId: const MarkerId('searched'),
       position: p,
       icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueViolet),
-      infoWindow: const InfoWindow(title: "Selected location"),
+      infoWindow: const InfoWindow(title: 'Selected location'),
     );
     _rebuildAllMarkers();
     _showLocationSheet(
       p,
-      "Selected location",
-      "${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}",
+      'Selected location',
+      '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}',
     );
   }
 
-  void _showLocationSheet(LatLng p, String title, String subtitle) {
-    String distance = "";
-    if (currentPosition != null) {
-      final d = Geolocator.distanceBetween(
-        currentPosition!.latitude,
-        currentPosition!.longitude,
-        p.latitude,
-        p.longitude,
-      );
-      distance = d < 1000
-          ? "${d.toStringAsFixed(0)} m away (straight line)"
-          : "${(d / 1000).toStringAsFixed(1)} km away (straight line)";
-    }
-
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (sheetContext) => Padding(
-        padding: const EdgeInsets.fromLTRB(22, 14, 22, 22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                height: 5,
-                width: 60,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade400,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              title,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            if (subtitle.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(subtitle, style: const TextStyle(color: Colors.black87)),
-            ],
-            if (distance.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  const Icon(Icons.straighten, size: 18, color: Colors.blue),
-                  const SizedBox(width: 6),
-                  Text(distance, style: const TextStyle(color: Colors.black54)),
-                ],
-              ),
-            ],
-            const SizedBox(height: 18),
-            Row(
+  Future<void> _showLocationSheet(
+    LatLng p,
+    String title,
+    String subtitle, {
+    String? phone,
+  }) async {
+    if (!mounted || _sheetOpen || isNavigating) return;
+    _closeMapSearch();
+    _sheetOpen = true;
+    final origin = currentPosition;
+    final distance = origin == null
+        ? null
+        : Geolocator.distanceBetween(
+            origin.latitude,
+            origin.longitude,
+            p.latitude,
+            p.longitude,
+          );
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.white,
+        showDragHandle: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        builder: (c) => SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xff0A2E73),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
+                Row(
+                  children: [
+                    const CircleAvatar(
+                      backgroundColor: Color(0xffDBEAFE),
+                      foregroundColor: _mapBlue,
+                      child: Icon(Icons.place_outlined),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          color: _mapNavy,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
+                  ],
+                ),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(color: _mapMuted, height: 1.45),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Text(
+                  distance == null
+                      ? 'Current location unavailable'
+                      : '${(distance / 1000).toStringAsFixed(2)} km away (straight line)${_locationFresh ? "" : " · last known GPS"}',
+                  style: const TextStyle(color: _mapMuted),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _mapBlue,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                    ),
                     onPressed: () {
-                      Navigator.pop(sheetContext);
+                      Navigator.pop(c);
                       getDirections(
                         destinationLat: p.latitude,
                         destinationLng: p.longitude,
                       );
                     },
-                    icon: const Icon(Icons.directions),
-                    label: const Text("Get directions"),
+                    icon: const Icon(Icons.directions_rounded),
+                    label: const Text('Get directions'),
                   ),
                 ),
+                if (phone != null && phone.isNotEmpty)
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _callNumber(phone),
+                      icon: const Icon(Icons.call),
+                      label: const Text('Call place'),
+                    ),
+                  ),
               ],
             ),
-          ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _sheetOpen = false;
+    }
   }
 
   /// Draws the route to [target] as soon as the user's location is known
   /// (waits up to ~10 s on a cold start).
   Future<void> _routeToFocusWhenReady(LatLng target) async {
-    for (int i = 0; i < 20 && currentPosition == null; i++) {
+    for (
+      int i = 0;
+      i < 30 && (currentPosition == null || !_locationFresh);
+      i++
+    ) {
       await Future.delayed(const Duration(milliseconds: 500));
       if (!mounted) return;
     }
-    if (currentPosition == null) {
+    if (currentPosition == null || !_locationFresh) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1015,13 +1523,26 @@ class _MapScreenState extends State<MapScreen> {
   // M4 — Safety Score helpers
   // ===============================
   void _recomputeAreaSafety() {
-    if (currentPosition == null) return;
+    if (!mounted) return;
+
+    final position = currentPosition;
+
+    if (position == null ||
+        !_locationFresh ||
+        !_reportsReady ||
+        DateTime.now().difference(position.timestamp) >
+            const Duration(minutes: 5)) {
+      setState(() => areaSafety = null);
+      return;
+    }
+
     final result = SafetyScoreService.scoreAt(
-      lat: currentPosition!.latitude,
-      lng: currentPosition!.longitude,
+      lat: position.latitude,
+      lng: position.longitude,
       incidents: incidents,
     );
-    if (mounted) setState(() => areaSafety = result);
+
+    setState(() => areaSafety = result);
   }
 
   // ===============================
@@ -1058,6 +1579,7 @@ class _MapScreenState extends State<MapScreen> {
 
   int _safestRouteIndex() {
     final fastest = _fastestRouteIndex();
+    if (!_reportsReady) return fastest;
     int best = fastest;
     for (int i = 0; i < routeOptions.length; i++) {
       if (!_detourOk(i, fastest)) continue;
@@ -1092,7 +1614,8 @@ class _MapScreenState extends State<MapScreen> {
         routeOptions[candidate].safety.score -
         routeOptions[selectedRouteIndex].safety.score;
 
-    if (!isNavigating &&
+    if (_reportsReady &&
+        !isNavigating &&
         candidate != selectedRouteIndex &&
         gain >= significantSafetyGain) {
       selectedRouteIndex = candidate;
@@ -1100,9 +1623,9 @@ class _MapScreenState extends State<MapScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             behavior: SnackBarBehavior.floating,
-            margin: EdgeInsets.fromLTRB(15, 0, 15, 230),
+            margin: EdgeInsets.all(12),
             content: Text(
-              "New verified incident on your route — switched to a safer route.",
+              "Incident data changed — an alternative route was selected.",
             ),
           ),
         );
@@ -1137,7 +1660,9 @@ class _MapScreenState extends State<MapScreen> {
           points: r.points,
           width: isSelected ? 7 : 5,
           color: isSelected
-              ? _routeColor(r.safety.level)
+              ? (_reportsReady && _clearanceAvailable
+                    ? _routeColor(r.safety.level)
+                    : _mapBlue)
               : Colors.grey.withValues(alpha: 0.7),
           zIndex: isSelected ? 2 : 1,
           consumeTapEvents: true,
@@ -1148,9 +1673,7 @@ class _MapScreenState extends State<MapScreen> {
 
     if (mounted) {
       setState(() {
-        polylines
-          ..clear()
-          ..addAll(newPolylines);
+        polylines = newPolylines;
       });
     }
   }
@@ -1159,12 +1682,23 @@ class _MapScreenState extends State<MapScreen> {
   // In-app navigation (Start / Cancel) — replaces external Google Maps launch
   // ===============================
   void startNavigation({bool simulate = false}) {
-    if (destinationLatLng == null) return;
+    if (destinationLatLng == null || routeOptions.isEmpty || _routeLoading) {
+      return;
+    }
+    if (!simulate &&
+        (!_locationFresh ||
+            currentPosition == null ||
+            DateTime.now().difference(currentPosition!.timestamp) >
+                const Duration(minutes: 5))) {
+      _mapSnack('Refresh GPS before starting navigation.');
+      return;
+    }
+    _navigationGeneration++;
     _ignoredHazards.clear();
     _hazard = null;
 
     // Clean navigation view: close search results / legend highlight.
-    FocusScope.of(context).unfocus();
+    _closeMapSearch();
     setState(() {
       isNavigating = true;
       searchResults = [];
@@ -1177,17 +1711,28 @@ class _MapScreenState extends State<MapScreen> {
       _startSimulation();
       return;
     }
-    _navigationSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 5,
-      ),
-    ).listen(_onNavPosition);
+    _navigationSub =
+        Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 5,
+          ),
+        ).listen(
+          _onNavPosition,
+          onError: (Object error) {
+            if (mounted && isNavigating) {
+              setState(() => _locationFresh = false);
+              _mapSnack("GPS updates unavailable. Check location settings.");
+            }
+          },
+        );
   }
 
   /// One position update while navigating (real GPS or the simulator).
   void _onNavPosition(Position position) {
+    if (!mounted || !isNavigating) return;
     currentPosition = position;
+    _locationFresh = !_simulating;
 
     meMarker = Marker(
       markerId: const MarkerId("me"),
@@ -1264,9 +1809,10 @@ class _MapScreenState extends State<MapScreen> {
     if (destinationLatLng == null || currentPosition == null || _rerouting) {
       return;
     }
+    final generation = _navigationGeneration;
     setState(() => _rerouting = true);
     try {
-      await getDirections(
+      final updated = await getDirections(
         destinationLat: destinationLatLng!.latitude,
         destinationLng: destinationLatLng!.longitude,
         extraAvoid: avoid == null
@@ -1276,7 +1822,13 @@ class _MapScreenState extends State<MapScreen> {
               ],
         quiet: true,
       );
-      if (routeOptions.isEmpty) return;
+      if (!mounted ||
+          generation != _navigationGeneration ||
+          !isNavigating ||
+          !updated ||
+          routeOptions.isEmpty) {
+        return;
+      }
 
       String msg;
       if (avoid != null) {
@@ -1298,7 +1850,7 @@ class _MapScreenState extends State<MapScreen> {
           _drawRoutes();
           final r = routeOptions[best];
           msg =
-              "New safe route around the ${avoid.category}: "
+              "Alternative route around the ${avoid.category}: "
               "safety ${r.safety.score}/100, ${r.durationText}.";
         } else {
           _ignoredHazards.add(avoid.id);
@@ -1315,13 +1867,13 @@ class _MapScreenState extends State<MapScreen> {
       _simMeters = 0; // simulator continues on the new route
       _mapSnackFloating(msg);
     } finally {
-      if (mounted) {
+      if (mounted && generation == _navigationGeneration) {
         setState(() {
           _rerouting = false;
           _hazard = null;
         });
+        _checkRouteHazard(force: true);
       }
-      _checkRouteHazard(force: true);
     }
   }
 
@@ -1348,8 +1900,7 @@ class _MapScreenState extends State<MapScreen> {
         _simMeters = RouteGuard.length(pts.sublist(0, idx + 1));
       }
       _mapSnackFloating(
-        "Switched to route ${i + 1}: safety "
-        "${routeOptions[i].safety.score}/100, ${routeOptions[i].durationText}",
+        'Switched to route ${i + 1}: ${_reportsReady ? "estimated safety ${routeOptions[i].safety.score}/100" : "safety unavailable"}, ${routeOptions[i].durationText}',
       );
       _checkRouteHazard(force: true);
     }
@@ -1360,7 +1911,7 @@ class _MapScreenState extends State<MapScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(15, 0, 15, 110),
+        margin: const EdgeInsets.all(12),
         duration: const Duration(seconds: 5),
         content: Text(msg),
       ),
@@ -1405,7 +1956,7 @@ class _MapScreenState extends State<MapScreen> {
                   style: const TextStyle(color: Colors.white),
                 ),
                 subtitle: Text(
-                  "${routeOptions[i].safety.incidentsNearRoute} incident(s) near route"
+                  "${_reportsReady ? "${routeOptions[i].safety.incidentsNearRoute} incident(s) near route" : "Safety data unavailable"}"
                   "${i == _fastestRouteIndex() ? " · fastest" : ""}",
                   style: const TextStyle(color: Colors.white60),
                 ),
@@ -1415,11 +1966,15 @@ class _MapScreenState extends State<MapScreen> {
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: _routeColor(routeOptions[i].safety.level),
+                    color: _reportsReady && _clearanceAvailable
+                        ? _routeColor(routeOptions[i].safety.level)
+                        : const Color(0xffDBEAFE),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    "${routeOptions[i].safety.score}",
+                    _reportsReady
+                        ? "${_clearanceAvailable ? "" : "~"}${routeOptions[i].safety.score}"
+                        : "—",
                     style: const TextStyle(
                       color: Colors.black,
                       fontWeight: FontWeight.bold,
@@ -1664,6 +2219,12 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void cancelNavigation() {
+    _navigationGeneration++;
+    _placeRequest++;
+    _rerouting = false;
+    _routeRequest++;
+    _routeLoading = false;
+    final wasSimulation = _simulating;
     _navigationSub?.cancel();
     _navigationSub = null;
     _stopSimulation();
@@ -1674,7 +2235,7 @@ class _MapScreenState extends State<MapScreen> {
 
     setState(() {
       isNavigating = false;
-      polylines.clear();
+      polylines = {};
       routeOptions = [];
       selectedRouteIndex = 0;
       distanceText = "";
@@ -1683,6 +2244,16 @@ class _MapScreenState extends State<MapScreen> {
     });
 
     _rebuildAllMarkers();
+    if (_usesDashboard) {
+      _syncDashboardPosition();
+    } else if (wasSimulation) {
+      _locationFresh = false;
+      currentPosition = null;
+      meMarker = null;
+      _rebuildAllMarkers();
+      _recomputeAreaSafety();
+      getCurrentLocation();
+    }
 
     // Back to the map view the user had before the route was drawn.
     final before = _cameraBeforeRoute;
@@ -1851,28 +2422,28 @@ class _MapScreenState extends State<MapScreen> {
       // Incident types also filter the incident markers.
       selectedFilter = _incidentTypes.contains(item) ? item : "All";
     });
-    _rebuildIncidentMarkers();
-    _rebuildPlaceMarkers();
+    _refreshFilteredMarkers();
     _fitToPoints(points);
 
-    _highlightTimer?.cancel();
-    _highlightTimer = Timer.periodic(
-      const Duration(milliseconds: 140),
-      (_) => _updateHighlightCircles(),
-    );
-    _updateHighlightCircles(force: true);
+    _updateHighlightCircles();
   }
 
   void _clearHighlight() {
-    _highlightTimer?.cancel();
     setState(() {
       _highlight = null;
       _highlightPoints = [];
       _highlightCircles = {};
       selectedFilter = "All";
     });
-    _rebuildIncidentMarkers();
-    _rebuildPlaceMarkers();
+    _refreshFilteredMarkers();
+  }
+
+  void _refreshFilteredMarkers() {
+    incidentMarkers = {};
+    placeMarkers = {};
+    _rebuildAllMarkers();
+    unawaited(_rebuildIncidentMarkers());
+    unawaited(_rebuildPlaceMarkers());
   }
 
   void _fitToPoints(List<LatLng> points) {
@@ -1901,50 +2472,528 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
-  /// Pulsing rings around every highlighted place. Paused while the user
-  /// is dragging/zooming so the map never feels stuck.
-  void _updateHighlightCircles({bool force = false}) {
+  // Static highlights avoid continuous platform-view redraws.
+  void _updateHighlightCircles() {
     if (!mounted || _highlight == null) return;
-    if (_cameraMoving && !force) return;
-
-    _pulseTick = (_pulseTick + 1) % 14;
-    final t = Curves.easeOut.transform(_pulseTick / 14);
-    // Keep rings visible at any zoom level.
-    final base = 60 * math.pow(2, 16 - currentZoom.clamp(10, 19)).toDouble();
-
-    final circles = <Circle>{};
-    for (int i = 0; i < _highlightPoints.length; i++) {
-      final p = _highlightPoints[i];
-      circles.add(
-        Circle(
-          circleId: CircleId("hl_core_$i"),
-          center: p,
-          radius: base * 0.6,
-          fillColor: _highlightColor.withValues(alpha: 0.45),
-          strokeColor: Colors.white,
-          strokeWidth: 2,
-          zIndex: 3,
-        ),
-      );
-      circles.add(
-        Circle(
-          circleId: CircleId("hl_ring_$i"),
-          center: p,
-          radius: base * (0.6 + 1.6 * t),
-          fillColor: _highlightColor.withValues(alpha: 0.30 * (1 - t)),
-          strokeColor: _highlightColor.withValues(alpha: 0.8 * (1 - t)),
-          strokeWidth: 2,
-          zIndex: 2,
-        ),
-      );
-    }
-    setState(() => _highlightCircles = circles);
+    final radius = 55 * math.pow(2, 16 - currentZoom.clamp(10, 19)).toDouble();
+    setState(
+      () => _highlightCircles = {
+        for (int i = 0; i < _highlightPoints.length; i++)
+          Circle(
+            circleId: CircleId('highlight_$i'),
+            center: _highlightPoints[i],
+            radius: radius,
+            fillColor: _highlightColor.withValues(alpha: 0.16),
+            strokeColor: _highlightColor,
+            strokeWidth: 2,
+          ),
+      },
+    );
   }
 
   // ===============================
   // BUILD
   // ===============================
-  /// Bottom bar shown while navigating: distance, ETA, End Navigation.
+  Widget _mapControl({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    Color background = Colors.white,
+    Color foreground = _mapNavy,
+  }) {
+    return Material(
+      color: background,
+      elevation: 3,
+      shadowColor: Colors.black26,
+      borderRadius: BorderRadius.circular(15),
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onTap,
+          icon: Icon(icon, color: foreground, size: 24),
+        ),
+      ),
+    );
+  }
+
+  Widget _mapNotice(
+    String title,
+    String subtitle, {
+    String? score,
+    IconData icon = Icons.info_outline,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: const Color(0xffE2E8F0)),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black12,
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: const Color(0xffFEF3C7),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: score == null
+                ? Icon(icon, color: const Color(0xff92400E))
+                : Text(
+                    score,
+                    style: const TextStyle(
+                      color: Color(0xff92400E),
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: _mapNavy,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    color: _mapMuted,
+                    fontSize: 11,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _mapSafetyOverlay() {
+    if (!_reportsReady && (routeOptions.isNotEmpty || !_usesDashboard)) {
+      return _mapNotice(
+        'Live safety data unavailable',
+        'Waiting for current incident reports.',
+        icon: Icons.cloud_off_outlined,
+      );
+    }
+
+    if (routeOptions.isNotEmpty) {
+      final route = routeOptions[selectedRouteIndex];
+
+      if (!_clearanceAvailable) {
+        return InkWell(
+          onTap: _showRouteChooser,
+          child: _mapNotice(
+            'Estimated route safety',
+            'Clearance unavailable. ${route.safety.incidentsNearRoute} incident(s) near route.',
+            score: '${route.safety.score}',
+          ),
+        );
+      }
+
+      return SafetyScoreCard(
+        title: 'Route Safety',
+        score: route.safety.score,
+        level: route.safety.level,
+        subtitle: '${route.safety.incidentsNearRoute} incident(s) near route',
+        onTap: _showRouteChooser,
+      );
+    }
+
+    final result = _usesDashboard ? widget.dashboardSafety : areaSafety;
+    final position = _usesDashboard
+        ? widget.dashboardPosition
+        : currentPosition;
+    final clearance = _usesDashboard
+        ? widget.dashboardClearanceAvailable
+        : _clearanceAvailable;
+
+    if (result == null ||
+        position == null ||
+        DateTime.now().difference(position.timestamp) >
+            const Duration(minutes: 5)) {
+      return _mapNotice(
+        'Area safety unavailable',
+        _usesDashboard && widget.dashboardLocationFresh
+            ? 'Waiting for current incident reports.'
+            : 'Refresh your GPS location to calculate a score.',
+        icon: Icons.location_searching,
+      );
+    }
+
+    if (!clearance) {
+      return InkWell(
+        onTap: () => showSafetyDetailsSheet(
+          context: context,
+          title: 'Estimated safety · clearance unavailable',
+          result: result,
+        ),
+        child: _mapNotice(
+          'Estimated area safety',
+          '${result.incidentCount} incidents within 1 km · clearance unavailable',
+          score: '${result.score}',
+        ),
+      );
+    }
+
+    return SafetyScoreCard(
+      title: 'Area Safety',
+      score: result.score,
+      level: result.level,
+      subtitle: '${result.incidentCount} incident(s) within 1 km',
+      onTap: () => showSafetyDetailsSheet(
+        context: context,
+        title: 'Safety around you',
+        result: result,
+      ),
+    );
+  }
+
+  Widget _mapHighlightBanner() {
+    return Material(
+      color: _mapNavy,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(15),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 5, 4, 5),
+        child: Row(
+          children: [
+            Icon(Icons.radar, color: _highlightColor),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Showing ${_highlightPoints.length} $_highlight',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _fitToPoints(_highlightPoints),
+              child: const Text(
+                'Zoom',
+                style: TextStyle(color: Color(0xff93C5FD)),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Clear highlight',
+              onPressed: _clearHighlight,
+              icon: const Icon(Icons.close, color: Colors.white70),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _mapSearchPanel() {
+    final query = searchController.text.trim();
+
+    return Material(
+      color: Colors.white,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: TextField(
+              controller: searchController,
+              focusNode: _searchFocus,
+              textInputAction: TextInputAction.search,
+              style: const TextStyle(color: _mapNavy, fontSize: 15),
+              onChanged: (value) => searchLocation(value),
+              onSubmitted: (value) => searchLocation(value, immediate: true),
+              decoration: InputDecoration(
+                hintText: 'Search anywhere',
+                hintStyle: const TextStyle(color: _mapMuted, fontSize: 14),
+                prefixIcon: const Icon(Icons.search_rounded, color: _mapBlue),
+                suffixIcon: _searchActive
+                    ? IconButton(
+                        tooltip: 'Close search',
+                        onPressed: _closeMapSearch,
+                        icon: const Icon(Icons.close_rounded, color: _mapMuted),
+                      )
+                    : null,
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+              ),
+            ),
+          ),
+          if (_searchActive) ...[
+            const Divider(height: 1),
+            if (searching)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 19,
+                      height: 19,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 12),
+                    Expanded(child: Text('Searching places...')),
+                  ],
+                ),
+              )
+            else if (query.length < 2)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('Enter at least 2 characters to search.'),
+              )
+            else if (_searchError != null || searchResults.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _searchError ??
+                            'No places returned. Try another name or retry.',
+                        style: const TextStyle(color: _mapMuted),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => searchLocation(query, immediate: true),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              )
+            else
+              for (final item
+                  in searchResults.whereType<Map<String, dynamic>>().take(8))
+                ListTile(
+                  leading: const Icon(Icons.place_outlined, color: _mapBlue),
+                  title: Text(
+                    (item['description'] ?? 'Location').toString(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: _mapNavy, fontSize: 14),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _onSearchResultTap(item),
+                ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _mapTopPanel() {
+    final counts = _legendCounts;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _mapSearchPanel(),
+        if (!_searchActive && MediaQuery.viewInsetsOf(context).bottom == 0) ...[
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final filter in ['All', ..._incidentTypes])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      showCheckmark: false,
+                      selectedColor: _mapBlue,
+                      backgroundColor: Colors.white,
+                      side: const BorderSide(color: Color(0xffE2E8F0)),
+                      label: Text(
+                        filter == 'All'
+                            ? 'All incidents'
+                            : '$filter ${counts[filter] ?? 0}',
+                        style: TextStyle(
+                          color: selectedFilter == filter
+                              ? Colors.white
+                              : _mapNavy,
+                          fontSize: 12,
+                        ),
+                      ),
+                      selected: selectedFilter == filter,
+                      onSelected: (_) {
+                        setState(() {
+                          selectedFilter = filter;
+                          _highlight = null;
+                          _highlightPoints = [];
+                          _highlightCircles = {};
+                        });
+                        _refreshFilteredMarkers();
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          _mapSafetyOverlay(),
+          if (_highlight != null) ...[
+            const SizedBox(height: 6),
+            _mapHighlightBanner(),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _mapBottomControls() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_routeLoading) const LinearProgressIndicator(minHeight: 3),
+        if (routeOptions.isNotEmpty) ...[
+          Row(
+            children: [
+              const CircleAvatar(
+                backgroundColor: Color(0xffDBEAFE),
+                foregroundColor: _mapBlue,
+                child: Icon(Icons.alt_route),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      durationText,
+                      style: const TextStyle(
+                        color: _mapNavy,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      '$distanceText · ${routeOptions.length} route option(s)',
+                      style: const TextStyle(color: _mapMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: _showRouteChooser,
+                child: const Text('Routes'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: cancelNavigation,
+                  child: const Text('Cancel'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _routeLoading ? null : startNavigation,
+                  icon: const Icon(Icons.navigation_outlined),
+                  label: const Text('Start'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _mapControl(
+              icon: Icons.my_location_rounded,
+              tooltip: 'Refresh current location',
+              foreground: _mapBlue,
+              onTap: () {
+                unawaited(getCurrentLocation(userInitiated: true));
+              },
+            ),
+            _mapControl(
+              icon: Icons.traffic_rounded,
+              tooltip: 'Toggle traffic',
+              foreground: showTraffic ? Colors.green : _mapMuted,
+              onTap: () => setState(() => showTraffic = !showTraffic),
+            ),
+            _mapControl(
+              icon: Icons.local_hospital_outlined,
+              tooltip: 'Toggle nearby emergency places',
+              foreground: _showEmergencyPlaces ? _mapBlue : _mapMuted,
+              onTap: () {
+                setState(() {
+                  _showEmergencyPlaces = !_showEmergencyPlaces;
+                  if (!_showEmergencyPlaces &&
+                      !_incidentTypes.contains(_highlight)) {
+                    _highlight = null;
+                    _highlightPoints = [];
+                    _highlightCircles = {};
+                  }
+                });
+                placeMarkers = {};
+                _rebuildAllMarkers();
+                unawaited(_rebuildPlaceMarkers());
+                if (_showEmergencyPlaces) {
+                  unawaited(loadNearbyPlaces());
+                }
+              },
+            ),
+            _mapControl(
+              icon: Icons.refresh_rounded,
+              tooltip: 'Reload nearby places',
+              onTap: () {
+                placesLoaded = false;
+                loadNearbyPlaces();
+              },
+            ),
+            _mapControl(
+              icon: Icons.sos_rounded,
+              tooltip: 'Emergency SOS',
+              background: const Color(0xffDC2626),
+              foreground: Colors.white,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SosScreen()),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _navigationBar() {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
@@ -1963,7 +3012,9 @@ class _MapScreenState extends State<MapScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  durationText,
+                  !_locationFresh && !_simulating
+                      ? 'GPS unavailable'
+                      : durationText,
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -1972,7 +3023,7 @@ class _MapScreenState extends State<MapScreen> {
                 Text(
                   routeOptions.isEmpty
                       ? distanceText
-                      : "$distanceText · safety ${routeOptions[selectedRouteIndex].safety.score}/100"
+                      : "$distanceText · ${!_reportsReady ? 'Safety unavailable' : '${_clearanceAvailable ? "Safety" : "Estimated"} ${routeOptions[selectedRouteIndex].safety.score}/100'}"
                             "${_simulating ? " · SIMULATION" : ""}",
                   style: const TextStyle(color: Colors.black54),
                 ),
@@ -2107,463 +3158,231 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: const Color(0xff071B52),
+      backgroundColor: const Color(0xffF3F6FB),
       endDrawer: LegendDrawer(
         onSelect: _onLegendSelect,
         selected: _highlight,
         counts: _legendCounts,
       ),
-
       appBar: AppBar(
-        backgroundColor: const Color(0xff071B52),
+        backgroundColor: Colors.white,
+        foregroundColor: _mapNavy,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        centerTitle: true,
-        title: const Text(
-          "Live Map",
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        systemOverlayStyle: SystemUiOverlayStyle.dark,
+        toolbarHeight: 60,
+        title: const Row(
+          children: [
+            CircleAvatar(
+              backgroundColor: Color(0xffDBEAFE),
+              foregroundColor: _mapBlue,
+              child: Icon(Icons.map_outlined),
+            ),
+            SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Live Map',
+                    style: TextStyle(
+                      color: _mapNavy,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  Text(
+                    'Explore safely',
+                    style: TextStyle(color: _mapMuted, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         actions: [
+          if (_allowRouteTests)
+            IconButton(
+              tooltip: 'Route Test mode',
+              onPressed: _showTestPanel,
+              icon: Icon(
+                Icons.science_outlined,
+                color: testMode || _simulating ? Colors.orange : _mapBlue,
+              ),
+            ),
           IconButton(
-            tooltip: "Route Test mode",
-            onPressed: _showTestPanel,
+            tooltip: _darkMap ? 'Light map' : 'Dark map',
+            onPressed: _toggleMapStyle,
             icon: Icon(
-              Icons.science,
-              color: (testMode || _simulating) ? Colors.amber : Colors.white,
+              _darkMap ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
             ),
           ),
           IconButton(
-            tooltip: "Legend",
+            tooltip: 'Map legend',
             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
-            icon: const Icon(Icons.menu, color: Colors.white),
+            icon: const Icon(Icons.layers_outlined),
           ),
         ],
       ),
-
-      body: loading
-          ? const Center(child: CircularProgressIndicator(color: Colors.white))
-          : Stack(
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return Column(
               children: [
-                // ===============================
-                // Google Map
-                // ===============================
-                GoogleMap(
-                  initialCameraPosition: currentPosition != null
-                      ? CameraPosition(
-                          target: LatLng(
-                            currentPosition!.latitude,
-                            currentPosition!.longitude,
-                          ),
-                          zoom: 16,
-                        )
-                      : initialCamera,
-                  style: _mapStyle,
-                  myLocationEnabled: true,
-                  myLocationButtonEnabled: false,
-                  zoomControlsEnabled: false,
-                  compassEnabled: true,
-                  mapToolbarEnabled: true,
-                  trafficEnabled: showTraffic,
-                  buildingsEnabled: true,
-                  mapType: MapType.normal,
-                  markers: markers,
-                  polylines: polylines,
-                  circles: _highlightCircles,
-                  onCameraMoveStarted: () => _cameraMoving = true,
-                  onMapCreated: (GoogleMapController controller) async {
-                    mapController = controller;
-
-                    if (currentPosition != null) {
-                      moveCamera(
-                        LatLng(
-                          currentPosition!.latitude,
-                          currentPosition!.longitude,
-                        ),
-                        16,
-                      );
-                    }
-
-                    if (widget.focusLat != null && widget.focusLng != null) {
-                      final focusTarget = LatLng(
-                        widget.focusLat!,
-                        widget.focusLng!,
-                      );
-
-                      focusedMarker = Marker(
-                        markerId: const MarkerId("focused"),
-                        position: focusTarget,
-                        icon: BitmapDescriptor.defaultMarkerWithHue(
-                          BitmapDescriptor.hueRose,
-                        ),
-                        infoWindow: InfoWindow(
-                          title: widget.focusTitle ?? "Incident",
-                          snippet: widget.focusSnippet ?? "",
-                        ),
-                      );
-                      _rebuildAllMarkers();
-                      moveCamera(focusTarget, 17);
-
-                      if (widget.routeToFocus) {
-                        _routeToFocusWhenReady(focusTarget);
-                        return;
-                      }
-
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (!mounted) return;
-                        showModalBottomSheet<void>(
-                          context: context,
-                          backgroundColor: Colors.white,
-                          shape: const RoundedRectangleBorder(
-                            borderRadius: BorderRadius.vertical(
-                              top: Radius.circular(28),
+                if (!isNavigating)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: math.max(
+                        0.0,
+                        constraints.maxHeight *
+                            (_searchActive || keyboardOpen ? 0.76 : 0.42),
+                      ),
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                      child: _mapTopPanel(),
+                    ),
+                  ),
+                if (isNavigating &&
+                    (_hazard != null ||
+                        _rerouting ||
+                        !_reportsReady ||
+                        !_clearanceAvailable))
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight * 0.38,
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_hazard != null || _rerouting) _hazardBanner(),
+                          if (!_reportsReady || !_clearanceAvailable)
+                            _mapNotice(
+                              'Limited safety information',
+                              'Route risk is estimated from available reports.',
                             ),
-                          ),
-                          builder: (sheetContext) => Padding(
-                            padding: const EdgeInsets.all(22),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Center(
-                                  child: Container(
-                                    height: 5,
-                                    width: 60,
-                                    decoration: BoxDecoration(
-                                      color: Colors.grey.shade400,
-                                      borderRadius: BorderRadius.circular(20),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                Text(
-                                  widget.focusTitle ?? "Incident",
-                                  style: const TextStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  widget.focusSnippet ?? "",
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    color: Colors.black87,
-                                  ),
-                                ),
-                                const SizedBox(height: 18),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: ElevatedButton.icon(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xff0A2E73),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 14,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                    ),
-                                    onPressed: () {
-                                      Navigator.pop(sheetContext);
-                                      _routeToFocusWhenReady(focusTarget);
-                                    },
-                                    icon: const Icon(Icons.directions),
-                                    label: const Text("Get directions"),
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                              ],
+                        ],
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: GoogleMap(
+                    gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                      Factory<OneSequenceGestureRecognizer>(
+                        () => EagerGestureRecognizer(),
+                      ),
+                    },
+                    initialCameraPosition: currentPosition == null
+                        ? initialCamera
+                        : CameraPosition(
+                            target: LatLng(
+                              currentPosition!.latitude,
+                              currentPosition!.longitude,
                             ),
+                            zoom: 16,
+                          ),
+                    style: _darkMap ? _nightMapStyle : _lightMapStyle,
+                    myLocationEnabled: false,
+                    myLocationButtonEnabled: false,
+                    zoomControlsEnabled: false,
+                    compassEnabled: true,
+                    mapToolbarEnabled: false,
+                    trafficEnabled: showTraffic,
+                    buildingsEnabled: false,
+                    markers: markers,
+                    polylines: polylines,
+                    circles: _highlightCircles,
+                    onMapCreated: (controller) {
+                      mapController = controller;
+                      if (widget.focusLat != null && widget.focusLng != null) {
+                        final target = LatLng(
+                          widget.focusLat!,
+                          widget.focusLng!,
+                        );
+                        focusedMarker = Marker(
+                          markerId: const MarkerId('focused'),
+                          position: target,
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueRose,
+                          ),
+                          consumeTapEvents: true,
+                          onTap: () => _showLocationSheet(
+                            target,
+                            widget.focusTitle ?? 'Incident',
+                            widget.focusSnippet ?? '',
                           ),
                         );
-                      });
-                    }
-                  },
-                  onCameraMove: (position) {
-                    _lastCamera = position;
-                    final wasVisible = currentZoom >= 14;
-                    currentZoom = position.zoom;
-                    final isVisible = currentZoom >= 14;
-                    if (wasVisible != isVisible) {
-                      _rebuildPlaceMarkers();
-                    }
-                  },
-                  onCameraIdle: () {
-                    _cameraMoving = false;
-                    _rebuildIncidentMarkers();
-                  },
-                  onTap: _onMapTap, // select any area -> directions/distance
-                  // Route Test mode: long-press = fake incident here.
-                  onLongPress: (p) {
-                    if (testMode) _addTestIncidentAt(p);
-                  },
-                ),
-
-                // ===============================
-                // Safety Score card (M4) / Route safety (M5)
-                // Placed before the search bar so search results overlay it.
-                // ===============================
-                if (isNavigating)
-                  const SizedBox.shrink()
-                else if (routeOptions.isNotEmpty)
-                  Positioned(
-                    top: 130,
-                    left: 15,
-                    right: 15,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: SafetyScoreCard(
-                        title: "Route Safety",
-                        score: routeOptions[selectedRouteIndex].safety.score,
-                        level: routeOptions[selectedRouteIndex].safety.level,
-                        subtitle:
-                            "${routeOptions[selectedRouteIndex].safety.incidentsNearRoute} incident(s) near route"
-                            "${routeOptions.length > 1 ? " · ${selectedRouteIndex + 1}/${routeOptions.length} routes" : ""}",
-                      ),
-                    ),
-                  )
-                else if (areaSafety != null)
-                  Positioned(
-                    top: 130,
-                    left: 15,
-                    right: 15,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: SafetyScoreCard(
-                        title: "Area Safety",
-                        score: areaSafety!.score,
-                        level: areaSafety!.level,
-                        subtitle:
-                            "${areaSafety!.incidentCount} incident(s) within 1 km of you",
-                        onTap: () => showSafetyDetailsSheet(
-                          context: context,
-                          title: "Safety around you",
-                          result: areaSafety!,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                // ===============================
-                // Legend highlight banner
-                // ===============================
-                if (_highlight != null && !isNavigating)
-                  Positioned(
-                    top: 200,
-                    left: 15,
-                    right: 15,
-                    child: Material(
-                      color: const Color(0xff0E2A6B),
-                      elevation: 6,
-                      borderRadius: BorderRadius.circular(14),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 6, 4, 6),
-                        child: Row(
-                          children: [
-                            Icon(Icons.radar, color: _highlightColor),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                "Showing ${_highlightPoints.length} $_highlight"
-                                "${_highlightPoints.length == 1 ? "" : " locations"}",
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () => _fitToPoints(_highlightPoints),
-                              child: const Text("Zoom"),
-                            ),
-                            IconButton(
-                              tooltip: "Clear",
-                              onPressed: _clearHighlight,
-                              icon: const Icon(
-                                Icons.close,
-                                color: Colors.white70,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-
-                // ===============================
-                // Search Bar + Filter Chips (hidden while navigating)
-                // ===============================
-                if (!isNavigating)
-                  Positioned(
-                    top: 20,
-                    left: 15,
-                    right: 15,
-                    child: Column(
-                      children: [
-                        SearchBarWidget(
-                          controller: searchController,
-                          onChanged: searchLocation,
-                          results: searchResults,
-                          searching: searching,
-                          onResultTap: _onSearchResultTap,
-                        ),
-                        const SizedBox(height: 10),
-                        FilterChipsWidget(
-                          selectedFilter: selectedFilter,
-                          counts: _legendCounts,
-                          onSelected: (filter) {
-                            if (_highlight != null) {
-                              _highlightTimer?.cancel();
-                              _highlight = null;
-                              _highlightPoints = [];
-                              _highlightCircles = {};
+                        _rebuildAllMarkers();
+                        moveCamera(target, 17);
+                        if (widget.routeToFocus) {
+                          _routeToFocusWhenReady(target);
+                        } else {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) {
+                              _showLocationSheet(
+                                target,
+                                widget.focusTitle ?? 'Incident',
+                                widget.focusSnippet ?? '',
+                              );
                             }
-                            setState(() => selectedFilter = filter);
-                            _rebuildIncidentMarkers();
-                            _rebuildPlaceMarkers();
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-
-                // ===============================
-                // Navigation mode: only the trip info + End Navigation
-                // ===============================
-                // ===============================
-                // Live Route Guard alert (incident ahead on the route)
-                // ===============================
-                if (isNavigating && (_hazard != null || _rerouting))
-                  Positioned(
-                    top: 16,
-                    left: 15,
-                    right: 15,
-                    child: _hazardBanner(),
-                  ),
-
-                if (isNavigating)
-                  Positioned(
-                    bottom: 24,
-                    left: 15,
-                    right: 15,
-                    child: _navigationBar(),
-                  )
-                else ...[
-                  // ===============================
-                  // ETA Card (with Start / Cancel)
-                  // ===============================
-                  Positioned(
-                    bottom: 28,
-                    left: 15,
-                    right: 90,
-                    child: EtaCard(
-                      distanceText: distanceText,
-                      durationText: durationText,
-                      isNavigating: isNavigating,
-                      onStart: startNavigation,
-                      onCancel: cancelNavigation,
-                    ),
-                  ),
-
-                  // ===============================
-                  // My Location FAB
-                  // ===============================
-                  Positioned(
-                    bottom: 20,
-                    right: 15,
-                    child: FloatingActionButton(
-                      heroTag: "myLocation",
-                      backgroundColor: const Color(0xff0A2E73),
-                      onPressed: () {
-                        if (currentPosition == null) return;
+                          });
+                        }
+                      } else if (currentPosition != null) {
                         moveCamera(
                           LatLng(
                             currentPosition!.latitude,
                             currentPosition!.longitude,
                           ),
-                          17,
+                          16,
                         );
-                      },
-                      child: const Icon(Icons.my_location, color: Colors.white),
-                    ),
+                      }
+                    },
+                    onCameraMove: (position) {
+                      _lastCamera = position;
+                      final wasVisible = currentZoom >= 15;
+                      currentZoom = position.zoom;
+                      if (wasVisible != (currentZoom >= 15)) {
+                        _rebuildPlaceMarkers();
+                      }
+                    },
+                    onCameraIdle: () {
+                      _rebuildIncidentMarkers();
+                      _rebuildPlaceMarkers();
+                      _updateHighlightCircles();
+                    },
+                    onTap: _onMapTap,
+                    onLongPress: (p) {
+                      if (_allowRouteTests && testMode) _addTestIncidentAt(p);
+                    },
                   ),
-
-                  // ===============================
-                  // Traffic toggle FAB (bottom-left)
-                  // ===============================
-                  Positioned(
-                    bottom: 20,
-                    left: 15,
-                    child: FloatingActionButton.extended(
-                      heroTag: "traffic",
-                      backgroundColor: showTraffic
-                          ? const Color(0xffD32F2F)
-                          : Colors.white,
-                      foregroundColor: showTraffic
-                          ? Colors.white
-                          : const Color(0xff0A2E73),
-                      onPressed: () =>
-                          setState(() => showTraffic = !showTraffic),
-                      icon: const Icon(Icons.traffic),
-                      label: Text(showTraffic ? "Traffic on" : "Traffic"),
-                    ),
-                  ),
-
-                  // ===============================
-                  // Refresh Nearby Places FAB
-                  // ===============================
-                  Positioned(
-                    bottom: 90,
-                    right: 15,
-                    child: FloatingActionButton(
-                      heroTag: "refresh",
-                      backgroundColor: Colors.green,
-                      onPressed: () {
-                        placesLoaded = false;
-                        loadNearbyPlaces();
-                      },
-                      child: const Icon(Icons.refresh),
-                    ),
-                  ),
-
-                  // ===============================
-                  // Legend Drawer FAB
-                  // ===============================
-                  Positioned(
-                    bottom: 160,
-                    right: 15,
-                    child: FloatingActionButton(
-                      heroTag: "legend",
-                      backgroundColor: Colors.white,
-                      onPressed: () =>
-                          _scaffoldKey.currentState?.openEndDrawer(),
-                      child: const Icon(Icons.layers, color: Color(0xff0A2E73)),
-                    ),
-                  ),
-
-                  // ===============================
-                  // Emergency SOS FAB
-                  // ===============================
-                  Positioned(
-                    bottom: 230,
-                    right: 15,
-                    child: FloatingActionButton(
-                      heroTag: "sos",
-                      backgroundColor: Colors.red,
-                      // Same Emergency SOS screen as Home (helplines, nearest
-                      // help, SOS to contact, share location).
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const SosScreen()),
+                ),
+                if (!keyboardOpen && (isNavigating || !_searchActive))
+                  Material(
+                    color: Colors.white,
+                    elevation: 3,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.38,
                       ),
-                      child: const Icon(Icons.sos, color: Colors.white),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                        child: isNavigating
+                            ? _navigationBar()
+                            : _mapBottomControls(),
+                      ),
                     ),
                   ),
-                ],
               ],
-            ),
+            );
+          },
+        ),
+      ),
     );
   }
 }

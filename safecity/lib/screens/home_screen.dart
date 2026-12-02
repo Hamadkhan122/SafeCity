@@ -32,7 +32,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final User? user = FirebaseAuth.instance.currentUser;
   final FirebaseFirestore firestore = FirebaseFirestore.instance;
   final NotificationService notificationService = NotificationService();
@@ -64,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     setGreeting();
     _loadLastPosition();
     if (user != null) {
@@ -95,11 +96,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _notifSub?.cancel();
     _reportsSub?.cancel();
     _votesSub?.cancel();
     _refreshTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        (currentIndex == 0 || currentIndex == 1)) {
+      unawaited(_loadLastPosition());
+    }
   }
 
   void setGreeting() {
@@ -167,6 +177,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _reportsSub?.cancel();
     _votesSub?.cancel();
     _refreshTimer?.cancel();
+    setState(() {
+      _reportsCached = true;
+      _votes = null;
+      _votesError = false;
+    });
     _reportsSub = firestore
         .collection('reports')
         .snapshots(includeMetadataChanges: true)
@@ -233,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(setGreeting);
 
-      if (currentIndex == 0) {
+      if (currentIndex == 0 || currentIndex == 1) {
         _loadLastPosition();
       }
     });
@@ -303,8 +318,16 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          _locationMessage = 'Could not get location';
-          _locationCached = true;
+          final p = _lastPosition;
+          final stillFresh =
+              !_locationCached &&
+              p != null &&
+              DateTime.now().difference(p.timestamp) <=
+                  const Duration(minutes: 5);
+          _locationMessage = stillFresh
+              ? 'Using recent GPS fix'
+              : 'Could not get location';
+          _locationCached = !stillFresh;
         });
       }
     } finally {
@@ -314,7 +337,9 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  SafetyResult? get _areaSafety {
+  SafetyResult? _displayAreaSafety;
+
+  SafetyResult? _calculateAreaSafety() {
     final position = _lastPosition;
     final reports = _reports;
     final votes = _votes;
@@ -512,7 +537,7 @@ class _HomeScreenState extends State<HomeScreen> {
       : firestore.collection('users').doc(user!.uid).snapshots();
 
   Widget _safetyCard() {
-    final result = _areaSafety;
+    final result = _displayAreaSafety;
     final provisional = _votesError || _votes == null;
 
     final color = result == null
@@ -1194,8 +1219,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _openedTabs.add(index);
     });
 
-    if (index == 0) {
-      _loadLastPosition();
+    if (index == 0 || index == 1) {
+      final p = _lastPosition;
+      if (p == null ||
+          _locationCached ||
+          DateTime.now().difference(p.timestamp) > const Duration(minutes: 1)) {
+        unawaited(_loadLastPosition(request: index == 1));
+      }
     }
   }
 
@@ -1213,7 +1243,23 @@ class _HomeScreenState extends State<HomeScreen> {
         index: currentIndex,
         children: [
           homeBody,
-          tab(1, () => const MapScreen()),
+          tab(
+            1,
+            () => MapScreen(
+              dashboardPosition: _lastPosition,
+              dashboardLocationFresh:
+                  !_locationCached &&
+                  _lastPosition != null &&
+                  DateTime.now().difference(_lastPosition!.timestamp) <=
+                      const Duration(minutes: 5),
+              dashboardSafety: _displayAreaSafety,
+              dashboardClearanceAvailable: !_votesError && _votes != null,
+              dashboardLocating: _locating,
+              dashboardLocationMessage: _locationMessage,
+              refreshDashboardLocation: () => _loadLastPosition(request: true),
+              active: currentIndex == 1,
+            ),
+          ),
           tab(2, () => const ReportScreen()),
           tab(3, () => const ProfileScreen()),
         ],
@@ -1223,6 +1269,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _displayAreaSafety = _calculateAreaSafety();
     return Scaffold(
       backgroundColor: const Color(0xff071B52),
       body: _buildTabs(_homeBody()),

@@ -8,41 +8,48 @@ import 'package:http/http.dart' as http;
 ///   1. Google Places (classic)  -> if refused (billing / legacy API off)
 ///   2. Google Places (New)      -> if refused
 ///   3. OpenStreetMap — FREE, no API key, no credit card:
-///        search  : Nominatim
+///        search  : Photon (debug only)
 ///        nearby  : Overpass API
-/// Once a Google API is refused it is skipped for the rest of the session,
-/// so the app does not waste time on it. Results are always converted to
+/// Refused providers have a short retry cooldown; autocomplete prefers
+/// the last successful provider. Results are always converted to
 /// the classic Google shape, so the screens don't change.
 class PlacesService {
   static const String apiKey = "AIzaSyAU3UxNT9xlSea9G3iDbIYBDJDqGojSU5s";
   static const _newBase = "https://places.googleapis.com/v1";
   static const _osmHeaders = {"User-Agent": "SafeCity-FYP/1.0 (Flutter app)"};
 
-  static bool _legacyBlocked = false;
-  static bool _newBlocked = false;
+  static DateTime? _legacyRetryAfter;
+  static DateTime? _newRetryAfter;
+  static bool _preferNewSearch = true;
+  static bool get _legacyBlocked =>
+      _legacyRetryAfter?.isAfter(DateTime.now()) ?? false;
+  static bool get _newBlocked =>
+      _newRetryAfter?.isAfter(DateTime.now()) ?? false;
 
   /// OpenStreetMap places by id (no "details" API needed for them).
   static final Map<String, Map<String, dynamic>> _osmCache = {};
 
   static Map<String, String> _newHeaders(String fieldMask) => {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": apiKey,
-        "X-Goog-FieldMask": fieldMask,
-      };
+    "Content-Type": "application/json",
+    "X-Goog-Api-Key": apiKey,
+    "X-Goog-FieldMask": fieldMask,
+  };
 
   static void _legacyFailed(String where, dynamic data) {
-    debugPrint("$where Google status: ${data["status"]} "
-        "${data["error_message"] ?? ""}");
+    debugPrint(
+      "$where Google status: ${data["status"]} "
+      "${data["error_message"] ?? ""}",
+    );
     if (data["status"] == "REQUEST_DENIED" ||
         data["status"] == "OVER_QUERY_LIMIT") {
-      _legacyBlocked = true;
+      _legacyRetryAfter = DateTime.now().add(const Duration(minutes: 2));
     }
   }
 
   static void _newFailed(String where, http.Response r) {
-    debugPrint("$where Google (New) ${r.statusCode}: ${r.body}");
-    if (r.statusCode == 403 || r.statusCode == 400 || r.statusCode == 429) {
-      _newBlocked = true;
+    debugPrint("$where Google (New) ${r.statusCode}");
+    if (r.statusCode == 403 || r.statusCode == 429) {
+      _newRetryAfter = DateTime.now().add(const Duration(minutes: 2));
     }
   }
 
@@ -75,9 +82,12 @@ class PlacesService {
   }) async {
     if (!_legacyBlocked) {
       try {
-        final url = "https://maps.googleapis.com/maps/api/place/nearbysearch/json"
+        final url =
+            "https://maps.googleapis.com/maps/api/place/nearbysearch/json"
             "?location=$latitude,$longitude&radius=$radius&type=$type&key=$apiKey";
-        final r = await http.get(Uri.parse(url));
+        final r = await http
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 8));
         if (r.statusCode == 200) {
           final data = jsonDecode(r.body);
           if (data["status"] == "OK") return data["results"];
@@ -85,30 +95,33 @@ class PlacesService {
           _legacyFailed("nearbyPlaces", data);
         }
       } catch (e) {
-        debugPrint("nearbyPlaces error: $e");
+        debugPrint("nearbyPlaces error: ${e.runtimeType}");
       }
     }
 
     if (!_newBlocked) {
       try {
-        final r = await http.post(
-          Uri.parse("$_newBase/places:searchNearby"),
-          headers: _newHeaders(
-              "places.id,places.displayName,places.formattedAddress,"
-              "places.shortFormattedAddress,places.location,"
-              "places.nationalPhoneNumber,places.rating"),
-          body: jsonEncode({
-            "includedTypes": [type],
-            "maxResultCount": 20,
-            "rankPreference": "DISTANCE",
-            "locationRestriction": {
-              "circle": {
-                "center": {"latitude": latitude, "longitude": longitude},
-                "radius": radius.toDouble(),
-              },
-            },
-          }),
-        );
+        final r = await http
+            .post(
+              Uri.parse("$_newBase/places:searchNearby"),
+              headers: _newHeaders(
+                "places.id,places.displayName,places.formattedAddress,"
+                "places.shortFormattedAddress,places.location,"
+                "places.nationalPhoneNumber,places.rating",
+              ),
+              body: jsonEncode({
+                "includedTypes": [type],
+                "maxResultCount": 20,
+                "rankPreference": "DISTANCE",
+                "locationRestriction": {
+                  "circle": {
+                    "center": {"latitude": latitude, "longitude": longitude},
+                    "radius": radius.toDouble(),
+                  },
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
         if (r.statusCode == 200) {
           final places = (jsonDecode(r.body)["places"] as List?) ?? [];
           return places
@@ -117,7 +130,7 @@ class PlacesService {
         }
         _newFailed("nearbyPlaces", r);
       } catch (e) {
-        debugPrint("nearbyPlaces (new) error: $e");
+        debugPrint("nearbyPlaces (new) error: ${e.runtimeType}");
       }
     }
 
@@ -132,14 +145,23 @@ class PlacesService {
   static final Map<String, DateTime> _nearbyCacheTime = {};
 
   Future<List<dynamic>> _osmNearby(
-      double lat, double lng, String type, int radius) {
+    double lat,
+    double lng,
+    String type,
+    int radius,
+  ) {
     final key = "$type:${lat.toStringAsFixed(2)}:${lng.toStringAsFixed(2)}";
     final t = _nearbyCacheTime[key];
     if (t != null && DateTime.now().difference(t).inMinutes < 10) {
       return Future.value(_nearbyCache[key]!);
     }
     final job = _overpassQueue.then((_) async {
-      var res = await _overpass(lat, lng, type, radius < 10000 ? 10000 : radius);
+      var res = await _overpass(
+        lat,
+        lng,
+        type,
+        radius < 10000 ? 10000 : radius,
+      );
       // Overpass busy/empty -> Photon search near the user (also free).
       if (res.isEmpty) res = await _photonNearby(lat, lng, type);
       if (res.isNotEmpty) {
@@ -153,14 +175,20 @@ class PlacesService {
   }
 
   Future<List<dynamic>> _overpass(
-      double lat, double lng, String type, int radius) async {
+    double lat,
+    double lng,
+    String type,
+    int radius,
+  ) async {
     final around = "(around:$radius,$lat,$lng)";
     String filters;
     if (type == "hospital") {
-      filters = 'nwr["amenity"~"^(hospital|clinic)\$"]$around;'
+      filters =
+          'nwr["amenity"~"^(hospital|clinic)\$"]$around;'
           'nwr["healthcare"="hospital"]$around;';
     } else if (type == "fire_station") {
-      filters = 'nwr["amenity"="fire_station"]$around;'
+      filters =
+          'nwr["amenity"="fire_station"]$around;'
           'nwr["emergency"="fire_station"]$around;'
           'nwr["name"~"Rescue 1122",i]$around;';
     } else {
@@ -170,11 +198,13 @@ class PlacesService {
 
     for (int attempt = 0; attempt < 2; attempt++) {
       try {
-        final r = await http.post(
-          Uri.parse("https://overpass-api.de/api/interpreter"),
-          headers: _osmHeaders,
-          body: {"data": query},
-        );
+        final r = await http
+            .post(
+              Uri.parse("https://overpass-api.de/api/interpreter"),
+              headers: _osmHeaders,
+              body: {"data": query},
+            )
+            .timeout(const Duration(seconds: 20));
         if (r.statusCode == 429 || r.statusCode == 504) {
           await Future.delayed(const Duration(seconds: 2));
           continue;
@@ -185,28 +215,35 @@ class PlacesService {
         }
         return _parseOverpass(r.body, type);
       } catch (e) {
-        debugPrint("Overpass error: $e");
+        debugPrint("Overpass error: ${e.runtimeType}");
       }
     }
     return [];
   }
 
-  Future<List<dynamic>> _photonNearby(double lat, double lng, String type) async {
+  Future<List<dynamic>> _photonNearby(
+    double lat,
+    double lng,
+    String type,
+  ) async {
     final tag = type == "police"
         ? "amenity:police"
         : type == "hospital"
-            ? "amenity:hospital"
-            : "amenity:fire_station";
+        ? "amenity:hospital"
+        : "amenity:fire_station";
     final q = type == "police"
         ? "police station"
         : type == "hospital"
-            ? "hospital"
-            : "fire station rescue";
+        ? "hospital"
+        : "fire station rescue";
     try {
-      final url = "https://photon.komoot.io/api/"
+      final url =
+          "https://photon.komoot.io/api/"
           "?q=${Uri.encodeQueryComponent(q)}&osm_tag=$tag"
           "&lat=$lat&lon=$lng&limit=15&lang=en";
-      final r = await http.get(Uri.parse(url), headers: _osmHeaders);
+      final r = await http
+          .get(Uri.parse(url), headers: _osmHeaders)
+          .timeout(const Duration(seconds: 8));
       if (r.statusCode != 200) return [];
       final out = <Map<String, dynamic>>[];
       for (final f in (jsonDecode(r.body)["features"] as List?) ?? []) {
@@ -217,9 +254,10 @@ class PlacesService {
         if ((pLat - lat).abs() > 0.14 || (pLng - lng).abs() > 0.17) continue;
         final pr = Map<String, dynamic>.from(f["properties"] ?? {});
         final id = "osm_${pr["osm_type"] ?? "x"}_${pr["osm_id"] ?? out.length}";
-        final address = [pr["street"], pr["city"]]
-            .where((x) => x != null && x.toString().isNotEmpty)
-            .join(", ");
+        final address = [
+          pr["street"],
+          pr["city"],
+        ].where((x) => x != null && x.toString().isNotEmpty).join(", ");
         final place = <String, dynamic>{
           "place_id": id,
           "name": (pr["name"] ?? q).toString(),
@@ -234,7 +272,7 @@ class PlacesService {
       }
       return out;
     } catch (e) {
-      debugPrint("Photon nearby error: $e");
+      debugPrint("Photon nearby error: ${e.runtimeType}");
       return [];
     }
   }
@@ -249,8 +287,8 @@ class PlacesService {
       final fallbackName = type == "police"
           ? "Police Station"
           : type == "hospital"
-              ? "Hospital"
-              : "Fire Station";
+          ? "Hospital"
+          : "Fire Station";
       final address = [
         tags["addr:street"],
         tags["addr:city"],
@@ -275,76 +313,83 @@ class PlacesService {
   // ===============================
   // Search Places — Autocomplete
   // ===============================
-  Future<List<dynamic>> searchPlaces(String query) async {
+  Future<List<dynamic>> searchPlaces(
+    String query, {
+    bool throwOnUnavailable = false,
+  }) async {
     final q = query.trim();
     if (q.isEmpty) return [];
-
-    if (!_legacyBlocked) {
+    // A successful empty result is not a network error. Avoid unnecessary fallback.
+    final order = _preferNewSearch ? [true, false] : [false, true];
+    for (final useNew in order) {
+      if (useNew ? _newBlocked : _legacyBlocked) continue;
       try {
-        final url = "https://maps.googleapis.com/maps/api/place/autocomplete/json"
-            "?input=${Uri.encodeQueryComponent(q)}"
-            "&components=country:pk&language=en&key=$apiKey";
-        final r = await http.get(Uri.parse(url));
-        if (r.statusCode == 200) {
-          final data = jsonDecode(r.body);
-          if (data["status"] == "OK") return data["predictions"] ?? [];
-          if (data["status"] != "ZERO_RESULTS") _legacyFailed("searchPlaces", data);
-        }
-      } catch (e) {
-        debugPrint("searchPlaces error: $e");
-      }
-    }
-
-    if (!_newBlocked) {
-      try {
-        final r = await http.post(
-          Uri.parse("$_newBase/places:autocomplete"),
-          headers: {"Content-Type": "application/json", "X-Goog-Api-Key": apiKey},
-          body: jsonEncode({
-            "input": q,
-            "includedRegionCodes": ["pk"],
-            "languageCode": "en",
-          }),
-        );
-        if (r.statusCode == 200) {
-          final out = <Map<String, dynamic>>[];
-          for (final s in (jsonDecode(r.body)["suggestions"] as List?) ?? []) {
-            final p = s["placePrediction"];
-            if (p == null) continue;
-            out.add({
-              "place_id": p["placeId"],
-              "description": p["text"]?["text"] ?? "",
-            });
+        if (useNew) {
+          final r = await http
+              .post(
+                Uri.parse('$_newBase/places:autocomplete'),
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Goog-Api-Key': apiKey,
+                },
+                body: jsonEncode({'input': q, 'languageCode': 'en'}),
+              )
+              .timeout(const Duration(seconds: 5));
+          if (r.statusCode == 200) {
+            final out = <Map<String, dynamic>>[];
+            for (final suggestion
+                in (jsonDecode(r.body)['suggestions'] as List?) ?? []) {
+              final prediction = suggestion['placePrediction'];
+              if (prediction == null || prediction['placeId'] == null) continue;
+              out.add({
+                'place_id': prediction['placeId'],
+                'description': prediction['text']?['text'] ?? '',
+              });
+            }
+            _preferNewSearch = true;
+            return out;
           }
-          if (out.isNotEmpty) return out;
+          _newFailed('searchPlaces', r);
         } else {
-          _newFailed("searchPlaces", r);
+          final uri = Uri.https(
+            'maps.googleapis.com',
+            '/maps/api/place/autocomplete/json',
+            {'input': q, 'language': 'en', 'key': apiKey},
+          );
+          final r = await http.get(uri).timeout(const Duration(seconds: 5));
+          if (r.statusCode == 200) {
+            final data = jsonDecode(r.body);
+            if (data['status'] == 'OK' || data['status'] == 'ZERO_RESULTS') {
+              _preferNewSearch = false;
+              return (data['predictions'] as List?) ?? [];
+            }
+            _legacyFailed('searchPlaces', data);
+          }
         }
       } catch (e) {
-        debugPrint("searchPlaces (new) error: $e");
+        debugPrint('Places search error: ${e.runtimeType}');
       }
     }
-
-    return _osmSearch(q);
-  }
-
-  /// FREE search. Photon (komoot) understands half-typed words, so it
-  /// works like autocomplete; Nominatim is the backup. Results carry
-  /// lat/lng directly, so the screens drop the pin without a details call.
-  Future<List<dynamic>> _osmSearch(String q) async {
-    final photon = await _photon(q);
-    if (photon.isNotEmpty) return photon;
-    return _nominatim(q);
+    if (kDebugMode) {
+      final fallback = await _photon(q);
+      if (fallback.isNotEmpty) return fallback;
+    }
+    if (throwOnUnavailable) {
+      throw StateError('Place search providers unavailable');
+    }
+    return [];
   }
 
   Future<List<dynamic>> _photon(String q) async {
     try {
-      // Biased to Abbottabad, limited to Pakistan's bounding box.
-      final url = "https://photon.komoot.io/api/"
+      // Worldwide debug fallback; no hardcoded country or city.
+      final url =
+          "https://photon.komoot.io/api/"
           "?q=${Uri.encodeQueryComponent(q)}"
-          "&limit=8&lang=en&lat=34.1688&lon=73.2215"
-          "&bbox=60.87,23.69,77.84,37.08";
-      final r = await http.get(Uri.parse(url), headers: _osmHeaders);
+          "&limit=8&lang=en";
+      final r = await http
+          .get(Uri.parse(url), headers: _osmHeaders)
+          .timeout(const Duration(seconds: 6));
       if (r.statusCode != 200) {
         debugPrint("Photon ${r.statusCode}");
         return [];
@@ -353,18 +398,24 @@ class PlacesService {
       final seen = <String>{};
       for (final f in (jsonDecode(r.body)["features"] as List?) ?? []) {
         final pr = Map<String, dynamic>.from(f["properties"] ?? {});
-        if ((pr["countrycode"] ?? "PK").toString().toUpperCase() != "PK") {
-          continue;
-        }
         final c = f["geometry"]?["coordinates"];
         if (c is! List || c.length < 2) continue;
         final parts = <String>[];
-        for (final k in ["name", "street", "district", "city", "county", "state"]) {
+        for (final k in [
+          "name",
+          "street",
+          "district",
+          "city",
+          "county",
+          "state",
+        ]) {
           final v = (pr[k] ?? "").toString().trim();
           if (v.isNotEmpty && !parts.contains(v)) parts.add(v);
           if (parts.length == 3) break;
         }
         if (parts.isEmpty) continue;
+        final country = (pr["country"] ?? "").toString().trim();
+        if (country.isNotEmpty && !parts.contains(country)) parts.add(country);
         final desc = parts.join(", ");
         if (!seen.add(desc)) continue;
         out.add({
@@ -375,37 +426,7 @@ class PlacesService {
       }
       return out;
     } catch (e) {
-      debugPrint("Photon error: $e");
-      return [];
-    }
-  }
-
-  Future<List<dynamic>> _nominatim(String q) async {
-    try {
-      final url = "https://nominatim.openstreetmap.org/search"
-          "?q=${Uri.encodeQueryComponent(q)}"
-          "&format=jsonv2&countrycodes=pk&limit=6&accept-language=en";
-      final r = await http.get(Uri.parse(url), headers: _osmHeaders);
-      if (r.statusCode != 200) {
-        debugPrint("Nominatim ${r.statusCode}");
-        return [];
-      }
-      final out = <Map<String, dynamic>>[];
-      for (final p in (jsonDecode(r.body) as List)) {
-        final lat = double.tryParse(p["lat"].toString());
-        final lng = double.tryParse(p["lon"].toString());
-        if (lat == null || lng == null) continue;
-        // Keep it short: first 3 parts of the address.
-        final full = (p["display_name"] ?? q).toString().split(", ");
-        out.add({
-          "description": full.take(3).join(", "),
-          "lat": lat,
-          "lng": lng,
-        });
-      }
-      return out;
-    } catch (e) {
-      debugPrint("Nominatim error: $e");
+      debugPrint("Photon error: ${e.runtimeType}");
       return [];
     }
   }
@@ -421,35 +442,41 @@ class PlacesService {
 
     if (!_legacyBlocked) {
       try {
-        final url = "https://maps.googleapis.com/maps/api/place/details/json"
+        final url =
+            "https://maps.googleapis.com/maps/api/place/details/json"
             "?place_id=$placeId"
             "&fields=name,formatted_address,rating,formatted_phone_number,opening_hours,geometry"
             "&key=$apiKey";
-        final r = await http.get(Uri.parse(url));
+        final r = await http
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 8));
         if (r.statusCode == 200) {
           final data = jsonDecode(r.body);
           if (data["status"] == "OK") return data["result"];
           _legacyFailed("getPlaceDetails", data);
         }
       } catch (e) {
-        debugPrint("getPlaceDetails error: $e");
+        debugPrint("getPlaceDetails error: ${e.runtimeType}");
       }
     }
 
     if (!_newBlocked) {
       try {
-        final r = await http.get(
-          Uri.parse("$_newBase/places/$placeId"),
-          headers: _newHeaders(
-              "id,displayName,formattedAddress,shortFormattedAddress,location,"
-              "rating,nationalPhoneNumber,regularOpeningHours"),
-        );
+        final r = await http
+            .get(
+              Uri.parse("$_newBase/places/$placeId"),
+              headers: _newHeaders(
+                "id,displayName,formattedAddress,shortFormattedAddress,location,"
+                "rating,nationalPhoneNumber,regularOpeningHours",
+              ),
+            )
+            .timeout(const Duration(seconds: 8));
         if (r.statusCode == 200) {
           return _fromNew(Map<String, dynamic>.from(jsonDecode(r.body)));
         }
         _newFailed("getPlaceDetails", r);
       } catch (e) {
-        debugPrint("getPlaceDetails (new) error: $e");
+        debugPrint("getPlaceDetails (new) error: ${e.runtimeType}");
       }
     }
     return null;
