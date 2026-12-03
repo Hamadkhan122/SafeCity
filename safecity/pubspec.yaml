@@ -39,6 +39,7 @@ dependencies:
   # On-device AI (AIVE image verification)
   tflite_flutter: ^0.12.1
   image: ^4.5.0
+  shared_preferences: ^2.5.5
 
 dev_dependencies:
   flutter_test:

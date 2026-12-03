@@ -530,7 +530,7 @@ class _ReportScreenState extends State<ReportScreen> {
       step(3);
       // Preserve the existing Firestore schema. Do not time out a write that
       // may still commit later and then automatically submit a second copy.
-      await firestore.collection('reports').add({
+      final savedReport = await firestore.collection('reports').add({
         'reportId': reportId,
         'category': category,
         'description': description,
@@ -564,6 +564,7 @@ class _ReportScreenState extends State<ReportScreen> {
                 latitude: position.latitude,
                 longitude: position.longitude,
                 userId: uid,
+                reportDocId: savedReport.id,
               )
               .timeout(const Duration(seconds: 12));
           alertCreated = true;

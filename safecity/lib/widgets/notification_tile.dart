@@ -5,194 +5,186 @@ class NotificationTile extends StatelessWidget {
   final NotificationModel notification;
   final double? distanceMeters;
   final VoidCallback onTap;
-
+  final VoidCallback? onMarkRead;
   const NotificationTile({
     super.key,
     required this.notification,
     required this.distanceMeters,
     required this.onTap,
+    this.onMarkRead,
   });
 
-  Color _categoryColor() {
-    switch (notification.category) {
-      case "Accident":
-        return Colors.red;
-      case "Fire":
-        return Colors.orange;
-      case "Road Damage":
-        return Colors.green;
-      case "Fight":
-        return Colors.deepOrange;
-      case "Harassment":
-        return Colors.pinkAccent;
-      default:
-        return Colors.blueGrey;
-    }
-  }
-
-  IconData _categoryIcon() {
-    switch (notification.category) {
-      case "Accident":
-        return Icons.car_crash;
-      case "Fire":
-        return Icons.local_fire_department;
-      case "Road Damage":
-        return Icons.construction;
-      case "Fight":
-        return Icons.front_hand;
-      case "Harassment":
-        return Icons.person_off;
-      default:
-        return Icons.warning;
-    }
-  }
-
-  String _timeAgo() {
-    final dt = notification.createdAt;
-    if (dt == null) return "";
-
-    final diff = DateTime.now().difference(dt);
-
-    if (diff.inSeconds < 45) return "Now";
-    if (diff.inMinutes < 60) return "${diff.inMinutes} min ago";
-    if (diff.inHours < 24) return "${diff.inHours} hr ago";
-    if (diff.inDays == 1) return "Yesterday";
-    if (diff.inDays < 7) return "${diff.inDays} days ago";
-
-    const months = [
-      "Jan",
-      "Feb",
-      "Mar",
-      "Apr",
-      "May",
-      "Jun",
-      "Jul",
-      "Aug",
-      "Sep",
-      "Oct",
-      "Nov",
-      "Dec",
-    ];
-    return "${dt.day} ${months[dt.month - 1]} ${dt.year}";
-  }
-
-  String _distanceText() {
-    if (distanceMeters == null) return "";
-    if (distanceMeters! < 1000) {
-      return "${distanceMeters!.toStringAsFixed(0)} m away";
-    }
-    return "${(distanceMeters! / 1000).toStringAsFixed(1)} KM away";
+  static Color categoryColor(String category) => switch (category) {
+    'Accident' => const Color(0xFFDC2626),
+    'Fire' => const Color(0xFFEA580C),
+    'Road Damage' => const Color(0xFFB45309),
+    'Fight' => const Color(0xFF7C3AED),
+    'Harassment' => const Color(0xFFDB2777),
+    _ => const Color(0xFF64748B),
+  };
+  static IconData categoryIcon(String category) => switch (category) {
+    'Accident' => Icons.car_crash_outlined,
+    'Fire' => Icons.local_fire_department_outlined,
+    'Road Damage' => Icons.construction,
+    'Fight' => Icons.front_hand_outlined,
+    'Harassment' => Icons.person_off_outlined,
+    _ => Icons.warning_amber_rounded,
+  };
+  String? get _distance {
+    final d = distanceMeters;
+    if (d == null || !d.isFinite || d < 0) return null;
+    return d < 1000
+        ? '${d.round()} m away'
+        : '${(d / 1000).toStringAsFixed(1)} km away';
   }
 
   @override
   Widget build(BuildContext context) {
-    final color = _categoryColor();
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: notification.isRead
-              ? Colors.white.withValues(alpha: .05)
-              : Colors.white.withValues(alpha: .12),
+    final colors = Theme.of(context).colorScheme;
+    final n = notification;
+    final accent = categoryColor(n.category);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: n.isRead
+            ? colors.surface
+            : colors.primaryContainer.withValues(alpha: .28),
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: notification.isRead
-                ? Colors.white12
-                : color.withValues(alpha: 0.5),
+          side: BorderSide(
+            color: n.isRead
+                ? colors.outlineVariant
+                : colors.primary.withValues(alpha: .35),
           ),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Stack(
-              clipBehavior: Clip.none,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                CircleAvatar(
-                  backgroundColor: color.withValues(alpha: .2),
-                  child: Icon(_categoryIcon(), color: color),
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: .14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    categoryIcon(n.category),
+                    color: accent,
+                    size: 25,
+                  ),
                 ),
-                if (!notification.isRead)
-                  Positioned(
-                    right: -1,
-                    top: -1,
-                    child: Container(
-                      width: 11,
-                      height: 11,
-                      decoration: BoxDecoration(
-                        color: Colors.redAccent,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: const Color(0xff071B52),
-                          width: 2,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              n.category.toUpperCase(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 10,
+                                letterSpacing: .7,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (!n.isRead)
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: colors.primary,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        n.title,
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    notification.title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    notification.message,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      if (distanceMeters != null) ...[
-                        const Icon(
-                          Icons.location_on,
-                          size: 12,
-                          color: Colors.orangeAccent,
-                        ),
-                        const SizedBox(width: 4),
+                      if (n.message.isNotEmpty) ...[
+                        const SizedBox(height: 4),
                         Text(
-                          _distanceText(),
-                          style: const TextStyle(
-                            color: Colors.orangeAccent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                          n.message,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.onSurfaceVariant,
+                            fontSize: 13,
+                            height: 1.4,
                           ),
                         ),
-                        const SizedBox(width: 10),
                       ],
-                      const Icon(
-                        Icons.access_time,
-                        size: 12,
-                        color: Colors.white38,
+                      const SizedBox(height: 9),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 5,
+                        children: [
+                          Text(
+                            n.timeLabel(),
+                            style: TextStyle(
+                              color: colors.onSurfaceVariant,
+                              fontSize: 11,
+                            ),
+                          ),
+                          if (_distance != null)
+                            Text(
+                              _distance!,
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 11,
+                              ),
+                            ),
+                          if (!n.hasLocation)
+                            Text(
+                              'Location unavailable',
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 11,
+                              ),
+                            ),
+                        ],
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(height: 6),
                       Text(
-                        _timeAgo(),
-                        style: const TextStyle(
-                          color: Colors.white38,
-                          fontSize: 11,
+                        n.hasLocation ? 'View on map' : 'View alert',
+                        style: TextStyle(
+                          color: colors.primary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ],
                   ),
-                ],
-              ),
+                ),
+                if (!n.isRead && onMarkRead != null)
+                  IconButton(
+                    tooltip: 'Mark as read',
+                    onPressed: onMarkRead,
+                    icon: Icon(Icons.done, color: colors.primary),
+                    visualDensity: VisualDensity.compact,
+                  )
+                else
+                  Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
