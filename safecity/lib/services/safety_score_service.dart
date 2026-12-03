@@ -115,14 +115,28 @@ class _Incident {
   final double trust; // 1 = counts, 0.3 = cleared / ended
   final int reports;
 
-  const _Incident(this.category, this.lat, this.lng, this.createdAt,
-      this.trust, this.reports);
+  const _Incident(
+    this.category,
+    this.lat,
+    this.lng,
+    this.createdAt,
+    this.trust,
+    this.reports,
+  );
 
   double get corroboration => math.min(1.5, 1 + 0.25 * (reports - 1));
 }
 
 class SafetyScoreService {
   static const double defaultRadiusMeters = 1000; // Live Map (current area)
+  static String formatRadius(double meters) {
+    if (meters < 1000) return "${meters.round()} m";
+    final km = meters / 1000;
+    return km == km.roundToDouble()
+        ? "${km.round()} km"
+        : "${km.toStringAsFixed(1)} km";
+  }
+
   static const double searchRadiusMeters = 3000; // Safety Score search
   static const double routeCorridorMeters = 300;
 
@@ -164,7 +178,9 @@ class SafetyScoreService {
   /// 31-90 days 20 %, older 0 %.
   static double timeFactor(DateTime? createdAt, DateTime now) {
     if (createdAt == null) return 1.0; // just submitted
-    final days = now.difference(createdAt).inHours / 24;
+    final days =
+        now.difference(createdAt).inMilliseconds / Duration.millisecondsPerDay;
+    if (days < 0) return 0;
     if (days <= 1) return 1.0;
     if (days <= 7) return 0.7;
     if (days <= 30) return 0.4;
@@ -197,7 +213,8 @@ class SafetyScoreService {
 
     // Cheap bounding-box prefilter before the haversine call.
     final latDelta = radiusMeters / 111000;
-    final lngDelta = radiusMeters /
+    final lngDelta =
+        radiusMeters /
         (111000 * math.cos(lat * math.pi / 180).abs().clamp(0.01, 1));
 
     for (final inc in _merged(incidents)) {
@@ -207,7 +224,8 @@ class SafetyScoreService {
       final d = distanceMeters(lat, lng, inc.lat, inc.lng);
       if (d > radiusMeters) continue;
 
-      final risk = incidentRisk(inc.category, inc.createdAt, inc.trust, t) *
+      final risk =
+          incidentRisk(inc.category, inc.createdAt, inc.trust, t) *
           inc.corroboration *
           distanceFactor(d, radiusMeters);
       if (risk <= 0) continue;
@@ -230,9 +248,15 @@ class SafetyScoreService {
   /// Points one report / incident takes away (category x time x trust),
   /// before the distance factor.
   static double incidentRisk(
-      String category, DateTime? createdAt, double trust, DateTime now) {
+    String category,
+    DateTime? createdAt,
+    double trust,
+    DateTime now,
+  ) {
     if (!isSupportedCategory(category) || trust <= 0) return 0;
-    return (categoryPoints[category] ?? 15) * timeFactor(createdAt, now) * trust;
+    return (categoryPoints[category] ?? 15) *
+        timeFactor(createdAt, now) *
+        trust;
   }
 
   /// score = 100 - points lost (never below 0).
@@ -309,9 +333,13 @@ class SafetyScoreService {
     final maxLng = math.max(oLng, dLng) + margin;
     final found = <MapEntry<double, List<double>>>[];
     for (final inc in _merged(incidents)) {
+      if (inc.trust < 1) {
+        continue; // Cleared incidents are history, not active detours.
+      }
       if (inc.lat < minLat || inc.lat > maxLat) continue;
       if (inc.lng < minLng || inc.lng > maxLng) continue;
-      final risk = incidentRisk(inc.category, inc.createdAt, inc.trust, now) *
+      final risk =
+          incidentRisk(inc.category, inc.createdAt, inc.trust, now) *
           inc.corroboration;
       if (risk >= minRisk) found.add(MapEntry(risk, [inc.lat, inc.lng]));
     }
@@ -344,9 +372,11 @@ class SafetyScoreService {
       isSupportedCategory((data["category"] ?? "").toString());
 
   /// Time factor of a report (see [timeFactor]).
-  static double recencyWeight(DateTime? createdAt,
-      [DateTime? now, String? category]) =>
-      timeFactor(createdAt, now ?? DateTime.now());
+  static double recencyWeight(
+    DateTime? createdAt, [
+    DateTime? now,
+    String? category,
+  ]) => timeFactor(createdAt, now ?? DateTime.now());
 
   // ---- Duplicate merge (cached: the same list is scored many times) ----
   static List<IncidentModel>? _cacheKey;
@@ -357,13 +387,18 @@ class SafetyScoreService {
     if (identical(incidents, _cacheKey) && incidents.length == _cacheLen) {
       return _cacheValue;
     }
-    final usable = incidents
-        .where((i) =>
-            isSupportedCategory(i.category) && trustFor(i.status) > 0)
-        .toList()
-      // oldest first: the FIRST report of an incident is its base
-      ..sort((a, b) => (a.createdAt ?? DateTime(2100))
-          .compareTo(b.createdAt ?? DateTime(2100)));
+    final usable =
+        incidents
+            .where(
+              (i) => isSupportedCategory(i.category) && trustFor(i.status) > 0,
+            )
+            .toList()
+          // oldest first: the FIRST report of an incident is its base
+          ..sort(
+            (a, b) => (a.createdAt ?? DateTime(2100)).compareTo(
+              b.createdAt ?? DateTime(2100),
+            ),
+          );
 
     final groups = <List<IncidentModel>>[];
     for (final inc in usable) {
@@ -376,7 +411,11 @@ class SafetyScoreService {
             .abs();
         if (dt > duplicateWindow) continue;
         if (distanceMeters(
-                f.latitude, f.longitude, inc.latitude, inc.longitude) <=
+              f.latitude,
+              f.longitude,
+              inc.latitude,
+              inc.longitude,
+            ) <=
             duplicateMeters) {
           home = g;
           break;
@@ -394,8 +433,16 @@ class SafetyScoreService {
       final f = g.first; // first report = location and time of the incident
       // Cleared / ended incidents still count a little (area history).
       final cleared = g.every((r) => r.resolved);
-      out.add(_Incident(f.category, f.latitude, f.longitude, f.createdAt,
-          cleared ? clearedWeight : 1.0, g.length));
+      out.add(
+        _Incident(
+          f.category,
+          f.latitude,
+          f.longitude,
+          f.createdAt,
+          cleared ? clearedWeight : 1.0,
+          g.length,
+        ),
+      );
     }
 
     _cacheKey = incidents;
@@ -404,8 +451,11 @@ class SafetyScoreService {
     return out;
   }
 
-  static int _countNearRoute(List<List<double>> samples,
-      List<IncidentModel> incidents, DateTime? now) {
+  static int _countNearRoute(
+    List<List<double>> samples,
+    List<IncidentModel> incidents,
+    DateTime? now,
+  ) {
     int n = 0;
     final t = now ?? DateTime.now();
     for (final inc in _merged(incidents)) {
@@ -424,7 +474,9 @@ class SafetyScoreService {
   }
 
   static List<List<double>> _samplePolyline(
-      List<List<double>> pts, double spacing) {
+    List<List<double>> pts,
+    double spacing,
+  ) {
     if (pts.isEmpty) return [];
     final out = <List<double>>[pts.first];
     double carried = 0;
@@ -449,15 +501,20 @@ class SafetyScoreService {
   }
 
   static double distanceMeters(
-      double lat1, double lng1, double lat2, double lng2) {
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
     const r = 6371000.0;
     final dLat = (lat2 - lat1) * math.pi / 180;
     final dLng = (lng2 - lng1) * math.pi / 180;
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+    final a =
+        math.sin(dLat / 2) * math.sin(dLat / 2) +
         math.cos(lat1 * math.pi / 180) *
             math.cos(lat2 * math.pi / 180) *
             math.sin(dLng / 2) *
             math.sin(dLng / 2);
-    return 2 * r * math.asin(math.sqrt(a));
+    return 2 * r * math.asin(math.sqrt(a.clamp(0.0, 1.0)));
   }
 }

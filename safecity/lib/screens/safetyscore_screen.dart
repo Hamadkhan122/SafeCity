@@ -1,37 +1,14 @@
-// SafeCity - Safety Score Screen (M4, UC-08)
-// =====================================================
-// Search any area (Google Places autocomplete) and see its safety score for
-// the chosen radius (1 / 2 / 3 / 5 km chips, default 3 km). Opens on the
-// user's current location. Only incidents inside the chosen radius are
-// shown and counted.
-//
-// Score = SafetyScoreService.scoreAt(chosen radius) - the same algorithm the
-// heatmap zones and the safe route use (see safety_score_service.dart):
-//   start at 100, each incident takes away:
-//   category points (Fire 3, Accident 3, Fight 2, Harassment 2,
-//   Road Damage 2) x time (today 100 %, 2-7 d 70 %, 8-30 d 40 %,
-//   31-90 d 20 %) x distance (inner / middle / outer third of the radius:
-//   100 / 60 / 30 %) x trust (Verified 1.0, Rejected 0)
-//   duplicates of one incident (< 150 m, < 6 h) count once
-//   score = 100 - points lost; 70-100 Safe, 40-69 Moderate, 0-39 Unsafe
-
-import 'dart:async';
-
-import 'package:cloud_firestore/cloud_firestore.dart';
+// SafeCity - report-based area safety (UC-08).
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
-import 'package:geocoding/geocoding.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../models/incident_model.dart';
-import '../services/places_service.dart';
+import '../services/safety_evidence_feed.dart';
 import '../services/safety_score_service.dart';
-import '../widgets/search_bar_widget.dart';
+import '../widgets/safety_map_search.dart';
 import 'my_reports_screen.dart';
-
-const _bg = Color(0xff071B52);
-const _card = Color(0xff0E2A6B);
 
 class SafetyScoreScreen extends StatefulWidget {
   const SafetyScoreScreen({super.key});
@@ -41,509 +18,444 @@ class SafetyScoreScreen extends StatefulWidget {
 }
 
 class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
-  /// Radius options (km) shown as chips under the search bar.
-  static const List<int> _radiusOptionsKm = [1, 2, 3, 5];
-  double _radius = SafetyScoreService.searchRadiusMeters; // default 3 km
+  final _feed = SafetyEvidenceFeed();
+  GoogleMapController? _map;
+  bool _dark = false;
+  String? _nightStyle;
+  bool _locating = false;
+  String? _locationMessage;
+  LatLng? _point;
+  String _name = 'Select an area';
+  double _radius = SafetyScoreService.defaultRadiusMeters;
+  int _locationRun = 0;
+  SafetyResult? _result;
+  List<IncidentModel> _nearby = const [];
+  static const _default = LatLng(34.1688, 73.2215);
 
-  String get _radiusLabel => _fmtDist(_radius);
-
-  /// Map zoom that shows the whole circle for the chosen radius.
-  double get _zoom {
-    if (_radius <= 1000) return 14.2;
-    if (_radius <= 2000) return 13.3;
-    if (_radius <= 3000) return 12.8;
-    return 12.0;
+  @override
+  void initState() {
+    super.initState();
+    _feed.addListener(_recompute);
+    _feed.start();
+    _loadStyle();
+    _locate();
   }
 
-  static String _fmtDist(double m) {
-    if (m < 1000) return "${m.round()} m";
-    final km = m / 1000;
-    return km == km.roundToDouble()
-        ? "${km.round()} km"
-        : "${km.toStringAsFixed(1)} km";
+  Future<void> _loadStyle() async {
+    try {
+      final s = await rootBundle.loadString(
+        'assets/map_styles/night_style.json',
+      );
+      if (mounted) setState(() => _nightStyle = s);
+    } catch (_) {
+      // Light map remains available if the style asset cannot be loaded.
+    }
+  }
+
+  @override
+  void dispose() {
+    _locationRun++;
+    _feed.removeListener(_recompute);
+    _feed.dispose();
+    super.dispose();
+  }
+
+  double get _zoom => _radius <= 1000
+      ? 14.2
+      : _radius <= 2000
+      ? 13.3
+      : _radius <= 3000
+      ? 12.8
+      : 12;
+  String get _radiusLabel => SafetyScoreService.formatRadius(_radius);
+
+  Future<void> _move() async {
+    final point = _point;
+    final map = _map;
+    if (point == null || map == null) return;
+    try {
+      await map.animateCamera(CameraUpdate.newLatLngZoom(point, _zoom));
+    } catch (_) {
+      // A map may be detached while its camera is moving.
+    }
+  }
+
+  void _select(LatLng point, String name) {
+    _locationRun++;
+    setState(() {
+      _point = point;
+      _name = name;
+      _locating = false;
+      _locationMessage = null;
+    });
+    _recompute();
+    _move();
+  }
+
+  Future<void> _locate() async {
+    final run = ++_locationRun;
+    setState(() {
+      _locating = true;
+      _locationMessage = null;
+    });
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw StateError('Turn on device location.');
+      }
+      var p = await Geolocator.checkPermission();
+      if (p == LocationPermission.denied) {
+        p = await Geolocator.requestPermission();
+      }
+      if (p == LocationPermission.denied ||
+          p == LocationPermission.deniedForever) {
+        throw StateError('Location permission is required.');
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      if (!mounted || run != _locationRun) return;
+      _select(LatLng(pos.latitude, pos.longitude), 'Your current area');
+    } catch (_) {
+      if (!mounted || run != _locationRun) return;
+      setState(() {
+        _locating = false;
+        _locationMessage = 'GPS unavailable. Retry location or search an area.';
+      });
+    }
+  }
+
+  void _recompute() {
+    if (!mounted) return;
+    final point = _point;
+    final result = _feed.reportsReady && point != null
+        ? SafetyScoreService.scoreAt(
+            lat: point.latitude,
+            lng: point.longitude,
+            incidents: _feed.incidents,
+            radiusMeters: _radius,
+            now: _feed.now,
+          )
+        : null;
+    final nearby = _feed.reportsReady && point != null
+        ? _feed.incidents
+              .where(
+                (i) =>
+                    SafetyScoreService.distanceMeters(
+                      point.latitude,
+                      point.longitude,
+                      i.latitude,
+                      i.longitude,
+                    ) <=
+                    _radius,
+              )
+              .toList()
+        : <IncidentModel>[];
+    setState(() {
+      _result = result;
+      _nearby = nearby;
+    });
   }
 
   void _setRadius(int km) {
     setState(() => _radius = km * 1000.0);
     _recompute();
-    if (_point != null) {
-      _map?.animateCamera(CameraUpdate.newLatLngZoom(_point!, _zoom));
-    }
+    _move();
   }
 
-  final PlacesService _places = PlacesService();
-  final TextEditingController _searchCtrl = TextEditingController();
-  GoogleMapController? _map;
-  StreamSubscription<QuerySnapshot>? _sub;
-  Timer? _debounce;
-  String? _mapStyle;
+  double _hue(String category) => switch (category) {
+    'Accident' => BitmapDescriptor.hueRed,
+    'Fire' => BitmapDescriptor.hueOrange,
+    'Fight' => BitmapDescriptor.hueYellow,
+    'Harassment' => BitmapDescriptor.hueRose,
+    'Road Damage' => BitmapDescriptor.hueGreen,
+    _ => BitmapDescriptor.hueViolet,
+  };
 
-  List<IncidentModel> _incidents = [];
-  List<dynamic> _results = [];
-  bool _searching = false;
-  bool _loadingLocation = true;
-
-  LatLng? _point; // area being scored
-  String _placeName = "Your current area";
-  SafetyResult? _result;
+  ThemeData get _theme => ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: const Color(0xff2563EB),
+      brightness: _dark ? Brightness.dark : Brightness.light,
+    ),
+  );
 
   @override
-  void initState() {
-    super.initState();
-    _loadStyle();
-    _sub = FirebaseFirestore.instance.collection("reports").snapshots().listen(
-      (snap) {
-        _incidents = IncidentModel.listFromDocs(snap.docs);
-        _recompute();
-      },
-      onError: (e) => debugPrint("safety score stream error: $e"),
-    );
-    _useMyLocation();
-  }
-
-  @override
-  void dispose() {
-    _sub?.cancel();
-    _debounce?.cancel();
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadStyle() async {
-    try {
-      final s = await rootBundle.loadString("assets/map_styles/night_style.json");
-      if (mounted) setState(() => _mapStyle = s);
-    } catch (_) {}
-  }
-
-  Future<void> _useMyLocation() async {
-    setState(() => _loadingLocation = true);
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) return;
-      var p = await Geolocator.checkPermission();
-      if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
-      if (p == LocationPermission.denied || p == LocationPermission.deniedForever) {
-        return;
-      }
-      final pos = await Geolocator.getLastKnownPosition() ??
-          await Geolocator.getCurrentPosition(
-            locationSettings:
-                const LocationSettings(accuracy: LocationAccuracy.high),
-          );
-      _setPoint(LatLng(pos.latitude, pos.longitude), "Your current area");
-    } catch (e) {
-      debugPrint("safety score location error: $e");
-    } finally {
-      if (mounted) setState(() => _loadingLocation = false);
-    }
-  }
-
-  void _setPoint(LatLng p, String name) {
-    _point = p;
-    _placeName = name;
-    // Tapped on the map -> show the area's real name instead.
-    if (name == "Selected location") _nameFromCoordinates(p);
-    _recompute();
-    _map?.animateCamera(CameraUpdate.newLatLngZoom(p, _zoom));
-  }
-
-  Future<void> _nameFromCoordinates(LatLng p) async {
-    try {
-      final marks = await placemarkFromCoordinates(p.latitude, p.longitude);
-      if (marks.isEmpty || _point != p) return;
-      final m = marks.first;
-      final parts = <String>[];
-      for (final x in [m.subLocality, m.locality, m.subAdministrativeArea]) {
-        final t = (x ?? "").trim();
-        if (t.isNotEmpty && !parts.contains(t)) parts.add(t);
-        if (parts.length == 2) break;
-      }
-      if (parts.isNotEmpty && mounted) {
-        setState(() => _placeName = parts.join(", "));
-      }
-    } catch (_) {}
-  }
-
-  void _recompute() {
-    if (_point == null) {
-      if (mounted) setState(() {});
-      return;
-    }
-    final r = SafetyScoreService.scoreAt(
-      lat: _point!.latitude,
-      lng: _point!.longitude,
-      incidents: _incidents,
-      radiusMeters: _radius,
-    );
-    if (mounted) setState(() => _result = r);
-  }
-
-  // ---------------- Search ----------------
-  int _searchToken = 0;
-
-  void _onSearchChanged(String v) {
-    _debounce?.cancel();
-    final token = ++_searchToken;
-    if (v.trim().length < 2) {
-      setState(() {
-        _results = [];
-        _searching = false;
-      });
-      return;
-    }
-    _debounce = Timer(const Duration(milliseconds: 450), () async {
-      if (!mounted || token != _searchToken) return;
-      setState(() => _searching = true);
-      final r = await _places.searchPlaces(v.trim());
-      if (!mounted || token != _searchToken) return;
-      setState(() {
-        _results = r;
-        _searching = false;
-      });
-    });
-  }
-
-  Future<void> _onResultTap(Map<String, dynamic> item) async {
-    _debounce?.cancel();
-    _searchToken++;
-    _searching = false;
-    FocusScope.of(context).unfocus();
-    if (item["lat"] is num && item["lng"] is num) {
-      final desc = (item["description"] ?? "Selected area").toString();
-      setState(() {
-        _results = [];
-        _searchCtrl.text = desc;
-      });
-      _setPoint(LatLng((item["lat"] as num).toDouble(),
-          (item["lng"] as num).toDouble()), desc);
-      return;
-    }
-    final placeId = item["place_id"]?.toString();
-    final desc = (item["description"] ?? "Selected area").toString();
-    setState(() {
-      _results = [];
-      _searchCtrl.text = desc;
-    });
-    if (placeId == null) return;
-    final details = await _places.getPlaceLocation(placeId);
-    final loc = details?["geometry"]?["location"];
-    if (loc == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Couldn't find that place")),
-        );
-      }
-      return;
-    }
-    _setPoint(
-      LatLng((loc["lat"] as num).toDouble(), (loc["lng"] as num).toDouble()),
-      (details?["name"] ?? desc).toString(),
-    );
-  }
-
-  // ---------------- Data helpers ----------------
-  /// Public incidents inside the chosen circle (for markers + ring counts).
-  List<IncidentModel> get _nearby {
-    if (_point == null) return [];
-    return _incidents.where((i) {
-      if (!SafetyScoreService.isPublicStatus(i.status)) return false;
-      if (!SafetyScoreService.isSupportedCategory(i.category)) return false;
-      return SafetyScoreService.distanceMeters(
-              _point!.latitude, _point!.longitude, i.latitude, i.longitude) <=
-          _radius;
-    }).toList();
-  }
-
-  /// Incidents in 3 equal distance bands of the chosen radius.
-  List<int> _ringCounts(List<IncidentModel> list) {
-    final c = [0, 0, 0];
-    final band = _radius / 3;
-    for (final i in list) {
-      final d = SafetyScoreService.distanceMeters(
-          _point!.latitude, _point!.longitude, i.latitude, i.longitude);
-      final k = (d / band).floor();
-      c[k > 2 ? 2 : k]++;
-    }
-    return c;
-  }
-
-  double _hueFor(String cat) {
-    switch (cat) {
-      case "Accident":
-        return BitmapDescriptor.hueRed;
-      case "Fire":
-        return BitmapDescriptor.hueOrange;
-      case "Fight":
-        return BitmapDescriptor.hueYellow;
-      case "Harassment":
-        return BitmapDescriptor.hueRose;
-      case "Road Damage":
-        return BitmapDescriptor.hueGreen;
-    }
-    return BitmapDescriptor.hueViolet;
-  }
-
-  // ---------------- UI ----------------
-  // Full-screen map (like the Live Map) + search bar on top + a compact
-  // score card at the bottom. Tapping the card opens the full details.
-  @override
-  Widget build(BuildContext context) {
-    final nearby = _nearby;
-    final color = _result?.color ?? Colors.white;
-
-    final circles = <Circle>{
-      if (_point != null)
-        Circle(
-          circleId: const CircleId("radius"),
-          center: _point!,
-          radius: _radius,
-          fillColor: color.withValues(alpha: 0.12),
-          strokeColor: color,
-          strokeWidth: 2,
-        ),
-    };
-    final markers = <Marker>{
-      if (_point != null)
-        Marker(
-          markerId: const MarkerId("center"),
-          position: _point!,
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-          infoWindow: InfoWindow(title: _placeName),
-        ),
-      for (final i in nearby)
-        Marker(
-          markerId: MarkerId("inc_${i.id}"),
-          position: LatLng(i.latitude, i.longitude),
-          icon: BitmapDescriptor.defaultMarkerWithHue(_hueFor(i.category)),
-          infoWindow: InfoWindow(title: i.category, snippet: i.status),
-        ),
-    };
-
-    return Scaffold(
-      backgroundColor: _bg,
-      appBar: AppBar(
-        backgroundColor: _bg,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text("Safety Score",
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-        centerTitle: true,
-        actions: [
-          IconButton(
-            tooltip: "How is it calculated?",
-            icon: const Icon(Icons.info_outline),
-            onPressed: _showCriteria,
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          GoogleMap(
-            initialCameraPosition: const CameraPosition(
-              target: LatLng(34.1688, 73.2215), // Abbottabad
-              zoom: 12.8,
+  Widget build(BuildContext context) => Theme(
+    data: _theme,
+    child: Builder(
+      builder: (context) {
+        final colors = Theme.of(context).colorScheme;
+        final result = _result;
+        final point = _point;
+        final accent = result == null || _feed.estimated
+            ? const Color(0xff64748B)
+            : result.color;
+        final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+        return Scaffold(
+          backgroundColor: _dark
+              ? const Color(0xff0B1425)
+              : const Color(0xffF3F6FB),
+          appBar: AppBar(
+            backgroundColor: colors.surface,
+            foregroundColor: colors.onSurface,
+            elevation: 0,
+            systemOverlayStyle: _dark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
+            title: const Text(
+              'Safety Score',
+              style: TextStyle(fontWeight: FontWeight.w800),
             ),
-            style: _mapStyle,
-            circles: circles,
-            markers: markers,
-            onMapCreated: (c) {
-              _map = c;
-              if (_point != null) {
-                c.moveCamera(CameraUpdate.newLatLngZoom(_point!, _zoom));
-              }
-            },
-            // Tap anywhere on the map to check that spot.
-            onTap: (p) {
-              if (_results.isNotEmpty) {
-                FocusScope.of(context).unfocus();
-                setState(() => _results = []);
-                return;
-              }
-              _setPoint(p, "Selected location");
-            },
-            myLocationEnabled: true,
-            zoomControlsEnabled: false,
-            myLocationButtonEnabled: false,
-            mapToolbarEnabled: false,
+            actions: [
+              IconButton(
+                tooltip: 'How it works',
+                onPressed: _criteria,
+                icon: const Icon(Icons.info_outline),
+              ),
+              IconButton(
+                tooltip: _dark ? 'Light mode' : 'Dark mode',
+                onPressed: () => setState(() => _dark = !_dark),
+                icon: Icon(
+                  _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                ),
+              ),
+            ],
           ),
-
-          // Radius chips (1 / 2 / 3 / 5 km) - placed before the search bar so
-          // search results cover them.
-          Positioned(
-            top: 72,
-            left: 15,
-            right: 15,
-            child: Row(
+          body: SafeArea(
+            child: Column(
               children: [
-                for (final km in _radiusOptionsKm)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text("$km km"),
-                      selected: _radius == km * 1000.0,
-                      onSelected: (_) => _setRadius(km),
-                      selectedColor: const Color(0xff0A2E73),
-                      backgroundColor: _card,
-                      labelStyle: const TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.w600),
-                      side: BorderSide(
-                          color: _radius == km * 1000.0
-                              ? Colors.white
-                              : Colors.white24),
-                      showCheckmark: false,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                  child: SafetyMapSearch(onSelected: _select),
+                ),
+                if (!keyboard)
+                  SizedBox(
+                    height: 46,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      children: [
+                        for (final km in [1, 2, 3, 5])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text('$km km'),
+                              selected: _radius == km * 1000,
+                              onSelected: (_) => _setRadius(km),
+                            ),
+                          ),
+                      ],
                     ),
+                  ),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      GoogleMap(
+                        initialCameraPosition: const CameraPosition(
+                          target: _default,
+                          zoom: 12.8,
+                        ),
+                        style: _dark ? _nightStyle : null,
+                        onMapCreated: (controller) {
+                          _map = controller;
+                          _move();
+                        },
+                        onTap: (p) {
+                          FocusScope.of(context).unfocus();
+                          _select(p, 'Selected location');
+                        },
+                        circles: {
+                          if (point != null)
+                            Circle(
+                              circleId: const CircleId('radius'),
+                              center: point,
+                              radius: _radius,
+                              fillColor: accent.withValues(alpha: .12),
+                              strokeColor: accent,
+                              strokeWidth: 2,
+                            ),
+                        },
+                        markers: {
+                          if (point != null)
+                            Marker(
+                              markerId: const MarkerId('center'),
+                              position: point,
+                              icon: BitmapDescriptor.defaultMarkerWithHue(
+                                BitmapDescriptor.hueAzure,
+                              ),
+                              infoWindow: InfoWindow(title: _name),
+                            ),
+                          for (final i in _nearby)
+                            Marker(
+                              markerId: MarkerId('inc_${i.id}'),
+                              position: LatLng(i.latitude, i.longitude),
+                              icon: BitmapDescriptor.defaultMarkerWithHue(
+                                i.resolved
+                                    ? BitmapDescriptor.hueGreen
+                                    : _hue(i.category),
+                              ),
+                              infoWindow: InfoWindow(
+                                title: i.category,
+                                snippet: i.resolved
+                                    ? 'Cleared / ended'
+                                    : i.status,
+                              ),
+                            ),
+                        },
+                        myLocationEnabled: false,
+                        myLocationButtonEnabled: false,
+                        mapToolbarEnabled: false,
+                        zoomControlsEnabled: false,
+                      ),
+                      Positioned(
+                        right: 12,
+                        bottom: 20,
+                        child: FloatingActionButton.small(
+                          heroTag: 'ss_location',
+                          tooltip: 'My location',
+                          onPressed: _locating ? null : _locate,
+                          child: _locating
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.my_location),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!keyboard)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: _summary(context),
                   ),
               ],
             ),
           ),
+        );
+      },
+    ),
+  );
 
-          // Search bar
-          Positioned(
-            top: 12,
-            left: 15,
-            right: 15,
-            child: SearchBarWidget(
-              controller: _searchCtrl,
-              onChanged: _onSearchChanged,
-              results: _results,
-              searching: _searching,
-              onResultTap: _onResultTap,
-            ),
-          ),
-
-          // My location
-          Positioned(
-            right: 15,
-            bottom: 140,
-            child: FloatingActionButton(
-              heroTag: "ss_me",
-              backgroundColor: const Color(0xff0A2E73),
-              tooltip: "My location",
-              onPressed: () {
-                _searchCtrl.clear();
-                setState(() => _results = []);
-                _useMyLocation();
-              },
-              child: const Icon(Icons.my_location, color: Colors.white),
-            ),
-          ),
-
-          // Compact score card -> tap for details
-          Positioned(
-            left: 15,
-            right: 15,
-            bottom: 20,
-            child: _result == null
-                ? _box(
-                    child: Center(
-                      child: _loadingLocation
-                          ? const SizedBox(
-                              height: 26,
-                              width: 26,
-                              child: CircularProgressIndicator(
-                                  color: Colors.white, strokeWidth: 3))
-                          : const Text(
-                              "Search an area or tap the map to see its score.",
-                              style: TextStyle(color: Colors.white70)),
-                    ),
-                  )
-                : _summaryCard(_result!),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _summaryCard(SafetyResult r) {
+  Widget _summary(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final r = _result;
+    final estimate = _feed.estimated;
+    final color = estimate ? colors.onSurface : r?.color ?? colors.primary;
     return Material(
-      color: _card,
-      elevation: 8,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: _openDetails,
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: r.color.withValues(alpha: 0.6)),
-          ),
-          child: Row(
+        onTap: r == null ? null : _details,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 58,
-                height: 58,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
+              Row(
+                children: [
+                  if (r != null)
                     SizedBox(
                       width: 58,
                       height: 58,
-                      child: CircularProgressIndicator(
-                        value: r.score / 100,
-                        strokeWidth: 6,
-                        backgroundColor: Colors.white12,
-                        valueColor: AlwaysStoppedAnimation(r.color),
-                      ),
-                    ),
-                    Text("${r.score}",
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold)),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(_placeName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: r.color.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: r.color),
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox.expand(
+                            child: CircularProgressIndicator(
+                              value: r.score / 100,
+                              color: color,
+                              backgroundColor: colors.surfaceContainerHighest,
+                              strokeWidth: 6,
+                            ),
                           ),
-                          child: Text(r.label,
-                              style: TextStyle(
-                                  color: r.color,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold)),
+                          Text(
+                            '${r.score}',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Icon(
+                      Icons.shield_outlined,
+                      size: 32,
+                      color: colors.primary,
+                    ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16,
+                          ),
                         ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text("${r.incidentCount} incident(s) · $_radiusLabel",
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: Colors.white70, fontSize: 12)),
+                        const SizedBox(height: 3),
+                        Text(
+                          r == null
+                              ? (_feed.loading
+                                    ? 'Loading incident reports...'
+                                    : _feed.reportsMessage ??
+                                          _locationMessage ??
+                                          'Search or tap the map to select an area.')
+                              : '${estimate ? "Estimated score" : r.label} | ${r.incidentCount} incidents | $_radiusLabel',
+                          style: TextStyle(
+                            color: colors.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-              const Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.keyboard_arrow_up, color: Colors.white70),
-                  Text("Details",
-                      style: TextStyle(color: Colors.white54, fontSize: 10)),
+                  ),
+                  if (!_feed.reportsReady && !_feed.loading)
+                    IconButton(
+                      tooltip: 'Retry reports',
+                      onPressed: _feed.start,
+                      icon: const Icon(Icons.refresh),
+                    )
+                  else if (r != null)
+                    const Icon(Icons.keyboard_arrow_up),
                 ],
               ),
+              if (r != null) ...[
+                const SizedBox(height: 9),
+                Text(
+                  estimate
+                      ? 'Clearance status unavailable. Based on available reports.'
+                      : 'Based on reported incidents, not a guarantee of safety.',
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+              if (r != null && _locationMessage != null)
+                Text(
+                  _locationMessage!,
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
+                    fontSize: 11,
+                  ),
+                ),
             ],
           ),
         ),
@@ -551,266 +463,136 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
     );
   }
 
-  void _openDetails() {
+  void _details() {
     final r = _result;
-    if (r == null) return;
-    final rings = _ringCounts(_nearby);
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _bg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.62,
-        maxChildSize: 0.92,
-        builder: (_, scroll) => ListView(
-          controller: scroll,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: [
-            Center(
-              child: Container(
-                width: 50,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            _scoreCard(r),
-            const SizedBox(height: 12),
-            _ringsCard(rings),
-            const SizedBox(height: 12),
-            _breakdownCard(r),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Colors.white24),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
-              onPressed: _showCriteria,
-              icon: const Icon(Icons.info_outline),
-              label: const Text("How is the score calculated?"),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _box({required Widget child}) => Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: _card,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white12),
-        ),
-        child: child,
+    final point = _point;
+    if (r == null || point == null) return;
+    final estimated = _feed.estimated;
+    final radius = _radius;
+    final rings = [0, 0, 0];
+    for (final i in _nearby) {
+      final d = SafetyScoreService.distanceMeters(
+        point.latitude,
+        point.longitude,
+        i.latitude,
+        i.longitude,
       );
-
-  Widget _scoreCard(SafetyResult r) {
-    return _box(
-      child: Row(
-        children: [
-          SizedBox(
-            width: 84,
-            height: 84,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                SizedBox(
-                  width: 84,
-                  height: 84,
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: r.score / 100),
-                    duration: const Duration(milliseconds: 700),
-                    builder: (_, v, __) => CircularProgressIndicator(
-                      value: v,
-                      strokeWidth: 8,
-                      backgroundColor: Colors.white12,
-                      valueColor: AlwaysStoppedAnimation(r.color),
-                    ),
-                  ),
-                ),
-                Text("${r.score}",
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 26,
-                        fontWeight: FontWeight.bold)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(_placeName,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold)),
-                const SizedBox(height: 6),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: r.color.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: r.color),
-                  ),
-                  child: Text(r.label,
-                      style: TextStyle(
-                          color: r.color, fontWeight: FontWeight.bold)),
-                ),
-                const SizedBox(height: 6),
-                Text("${r.incidentCount} incident(s) within $_radiusLabel",
-                    style: const TextStyle(color: Colors.white70, fontSize: 12)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _ringsCard(List<int> c) {
-    Widget ring(String label, int n) => Expanded(
-          child: Column(
-            children: [
-              Text("$n",
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold)),
-              const SizedBox(height: 2),
-              Text(label,
-                  style: const TextStyle(color: Colors.white60, fontSize: 11)),
-            ],
-          ),
-        );
-    return _box(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text("Distance from centre",
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          Row(children: [
-            ring("0 – ${_fmtDist(_radius / 3)}", c[0]),
-            ring("${_fmtDist(_radius / 3)} – ${_fmtDist(_radius * 2 / 3)}", c[1]),
-            ring("${_fmtDist(_radius * 2 / 3)} – $_radiusLabel", c[2]),
-          ]),
-          const SizedBox(height: 8),
-          const Text("Closer incidents affect the score more.",
-              style: TextStyle(color: Colors.white38, fontSize: 11)),
-        ],
-      ),
-    );
-  }
-
-  Widget _breakdownCard(SafetyResult r) {
+      rings[d <= radius / 3
+          ? 0
+          : d <= radius * 2 / 3
+          ? 1
+          : 2]++;
+    }
     final entries = r.categoryCounts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    return _box(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text("What is reported here",
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 10),
-          if (entries.isEmpty)
-            const Text("No reported incidents in this area.",
-                style: TextStyle(color: Colors.white70))
-          else
-            for (final e in entries)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Icon(MyReportsScreen.categoryIcons[e.key] ?? Icons.warning,
-                        color: MyReportsScreen.categoryColors[e.key] ??
-                            Colors.white,
-                        size: 18),
-                    const SizedBox(width: 10),
-                    Expanded(
-                        child: Text(e.key,
-                            style: const TextStyle(color: Colors.white))),
-                    Text("${e.value}",
-                        style: const TextStyle(
-                            color: Colors.white, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-              ),
-        ],
+    _sheet('Area safety breakdown', [
+      Text(
+        '${r.score}/100 | ${estimated ? "Estimated" : r.label}',
+        style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
       ),
-    );
+      Text(
+        '$_name | ${r.incidentCount} distinct incidents within $_radiusLabel',
+      ),
+      if (estimated) const Text('Clearance unavailable; score is provisional.'),
+      const SizedBox(height: 16),
+      const Text(
+        'Report counts by distance band',
+        style: TextStyle(fontWeight: FontWeight.bold),
+      ),
+      for (var i = 0; i < 3; i++)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: Text(
+            '${SafetyScoreService.formatRadius(radius * i / 3)} - ${SafetyScoreService.formatRadius(radius * (i + 1) / 3)}',
+          ),
+          trailing: Text('${rings[i]}'),
+        ),
+      const Divider(),
+      const Text(
+        'Distinct incidents by category',
+        style: TextStyle(fontWeight: FontWeight.bold),
+      ),
+      if (entries.isEmpty)
+        const Text('No risk-weighted reported incidents within this radius.'),
+      for (final e in entries)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: Icon(
+            MyReportsScreen.categoryIcons[e.key] ?? Icons.warning_amber,
+            color: MyReportsScreen.categoryColors[e.key],
+          ),
+          title: Text(e.key),
+          trailing: Text('${e.value}'),
+        ),
+      const SizedBox(height: 12),
+      const Text(
+        'Report-based estimate; absence of reports does not prove an area is safe.',
+      ),
+      TextButton.icon(
+        onPressed: _criteria,
+        icon: const Icon(Icons.info_outline),
+        label: const Text('How is the score calculated?'),
+      ),
+    ]);
   }
 
-  void _showCriteria() {
-    Widget row(String a, String b) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                  width: 95,
-                  child: Text(a,
-                      style: const TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.bold))),
-              Expanded(
-                  child: Text(b, style: const TextStyle(color: Colors.white70))),
-            ],
-          ),
-        );
+  void _criteria() => _sheet('How safety is calculated', const [
+    Text(
+      'Score = 100 minus weighted incident deductions. Rounded and clamped to 0-100.',
+    ),
+    SizedBox(height: 12),
+    Text('Severity: Fire and Accident 3; Fight, Harassment and Road Damage 2.'),
+    Text('Age: up to 1, 7, 30 and 90 days: 100%, 70%, 40%, 20%; older: 0%.'),
+    Text('Distance: inner, middle and outer third: 100%, 60%, 30%.'),
+    Text(
+      'Cleared or ended incidents count 30% when clearance data is available.',
+    ),
+    Text(
+      'Same category within 200 m and 3 hours: merged; additional reports add 25%, capped at 50%.',
+    ),
+    SizedBox(height: 12),
+    Text('70-100 Safe | 40-69 Moderate | 0-39 Unsafe'),
+    Text(
+      'These are reported-risk categories, not guarantees of personal safety.',
+    ),
+  ]);
+
+  void _sheet(String title, List<Widget> children) {
+    final theme = _theme;
+    final colors = theme.colorScheme;
+
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: _card,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text("How the score is calculated",
-                style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            const Text(
-              "Every area starts at 100. Each incident inside the "
-              "radius takes points away:",
-              style: TextStyle(color: Colors.white70),
+      showDragHandle: true,
+      backgroundColor: colors.surface,
+      builder: (_) => Theme(
+        data: theme,
+        child: DefaultTextStyle(
+          style: theme.textTheme.bodyMedium!.copyWith(color: colors.onSurface),
+          child: DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.62,
+            maxChildSize: 0.92,
+            builder: (context, controller) => ListView(
+              controller: controller,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                ...children,
+              ],
             ),
-            const SizedBox(height: 8),
-            row("Category", "Fire −3 · Accident −3 · Fight −2 · Harassment −2 · Road Damage −2"),
-            row("Time", "Today 100% · 2–7 days 70% · 8–30 days 40% · 31–90 days 20% · older 0%"),
-            row("Distance",
-                "Inner ⅓ of $_radiusLabel 100% · middle ⅓ 60% · outer ⅓ 30%"),
-            row("Trust", "Only AI-verified reports count · Rejected ignored"),
-            row("Duplicates", "Many reports of the same incident count once (+25% each, max +50%)"),
-            const SizedBox(height: 10),
-            const Text(
-              "Score = 100 − points lost\n"
-              "70 – 100 Safe  ·  40 – 69 Moderate  ·  0 – 39 Unsafe\n"
-              "Example: a fire reported here today → 100 − 3 = 97 (Safe)",
-              style: TextStyle(color: Colors.white),
-            ),
-          ],
+          ),
         ),
       ),
     );

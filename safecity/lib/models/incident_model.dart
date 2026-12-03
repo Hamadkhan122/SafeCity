@@ -64,9 +64,21 @@ class IncidentModel {
 
   /// Returns null if the doc has no usable coordinates.
   static IncidentModel? tryFromDoc(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>?;
-    if (data == null) return null;
-    if (data["latitude"] == null || data["longitude"] == null) return null;
+    final raw = doc.data();
+    if (raw is! Map<String, dynamic>) return null;
+    final data = raw;
+    final lat = data["latitude"];
+    final lng = data["longitude"];
+    if (lat is! num ||
+        lng is! num ||
+        !lat.isFinite ||
+        !lng.isFinite ||
+        lat.abs() > 90 ||
+        lng.abs() > 180) {
+      return null;
+    }
+    double? number(Object? value) =>
+        value is num && value.isFinite ? value.toDouble() : null;
 
     final ts = data["createdAt"];
 
@@ -75,13 +87,13 @@ class IncidentModel {
       reportId: (data["reportId"] ?? "").toString(),
       category: (data["category"] ?? "Other").toString(),
       description: (data["description"] ?? "").toString(),
-      latitude: (data["latitude"] as num).toDouble(),
-      longitude: (data["longitude"] as num).toDouble(),
+      latitude: lat.toDouble(),
+      longitude: lng.toDouble(),
       address: (data["address"] ?? "").toString(),
-      gpsAccuracy: (data["gpsAccuracy"] as num?)?.toDouble() ?? 0,
+      gpsAccuracy: number(data["gpsAccuracy"]) ?? 0,
       imageUrl: (data["imageUrl"] ?? "").toString(),
       status: (data["status"] ?? "Pending").toString(),
-      confidence: (data["confidence"] as num?)?.toDouble(),
+      confidence: number(data["confidence"]),
       createdAt: ts is Timestamp ? ts.toDate() : null,
       userId: data["userId"]?.toString(),
       isTest: data["isTest"] == true,
@@ -98,16 +110,16 @@ class IncidentModel {
   }
 
   Map<String, dynamic> toMap() => {
-        "reportId": reportId,
-        "category": category,
-        "description": description,
-        "latitude": latitude,
-        "longitude": longitude,
-        "address": address,
-        "gpsAccuracy": gpsAccuracy,
-        "imageUrl": imageUrl,
-        "status": status,
-        if (confidence != null) "confidence": confidence,
-        "userId": userId,
-      };
+    "reportId": reportId,
+    "category": category,
+    "description": description,
+    "latitude": latitude,
+    "longitude": longitude,
+    "address": address,
+    "gpsAccuracy": gpsAccuracy,
+    "imageUrl": imageUrl,
+    "status": status,
+    if (confidence != null) "confidence": confidence,
+    "userId": userId,
+  };
 }

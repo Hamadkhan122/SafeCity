@@ -72,18 +72,34 @@ class IncidentStatusService {
     return _col.snapshots().map((snap) => _aggregate(snap.docs, me));
   }
 
+  /// Null means the latest vote snapshot is not server-confirmed.
+  static Stream<Map<String, IncidentVotes>?> watchConfirmedVotes() {
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    return _col
+        .snapshots(includeMetadataChanges: true)
+        .map(
+          (snap) => snap.metadata.isFromCache || snap.metadata.hasPendingWrites
+              ? null
+              : _aggregate(snap.docs, me),
+        );
+  }
+
   /// Live answers of ONE incident (incident details screen).
   static Stream<IncidentVotes> watchVotesOf(String reportDocId) {
     final me = FirebaseAuth.instance.currentUser?.uid;
     return _col
         .where("reportId", isEqualTo: reportDocId)
         .snapshots()
-        .map((snap) => _aggregate(snap.docs, me)[reportDocId] ??
-            const IncidentVotes());
+        .map(
+          (snap) =>
+              _aggregate(snap.docs, me)[reportDocId] ?? const IncidentVotes(),
+        );
   }
 
   static Map<String, IncidentVotes> _aggregate(
-      List<QueryDocumentSnapshot<Map<String, dynamic>>> docs, String? me) {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    String? me,
+  ) {
     // latest answer per (report, user)
     final latest = <String, Map<String, MapEntry<String, DateTime>>>{};
     for (final d in docs) {
@@ -143,8 +159,7 @@ class IncidentStatusService {
       v != null && v.clearedFor(i.userId);
 
   /// Why an incident is no longer active (null = still active).
-  static String? endReason(IncidentModel i, IncidentVotes? v,
-      [DateTime? now]) {
+  static String? endReason(IncidentModel i, IncidentVotes? v, [DateTime? now]) {
     final t = now ?? DateTime.now();
     if (v != null && v.reporterCleared(i.userId)) {
       return "Marked cleared by the reporter";
@@ -157,10 +172,15 @@ class IncidentStatusService {
 
   /// "Ended" text when the active time has passed, else null.
   static String? timeEndReason(
-      String category, DateTime? createdAt, bool isTest, DateTime now) {
+    String category,
+    DateTime? createdAt,
+    bool isTest,
+    DateTime now,
+  ) {
     if (createdAt == null) return null; // just submitted
-    final window =
-        isTest ? testWindow : (activeWindow[category] ?? const Duration(hours: 12));
+    final window = isTest
+        ? testWindow
+        : (activeWindow[category] ?? const Duration(hours: 12));
     if (now.difference(createdAt) > window) {
       return "Ended (no new reports for ${_fmt(window)})";
     }
@@ -175,10 +195,12 @@ class IncidentStatusService {
 
   /// Copies of [list] with `resolved` set from the answers / active time.
   static List<IncidentModel> applyStatus(
-      List<IncidentModel> list, Map<String, IncidentVotes> votes) {
+    List<IncidentModel> list,
+    Map<String, IncidentVotes> votes,
+  ) {
     final now = DateTime.now();
     return [
-      for (final i in list) i.withResolved(!isActive(i, votes[i.id], now))
+      for (final i in list) i.withResolved(!isActive(i, votes[i.id], now)),
     ];
   }
 }

@@ -94,7 +94,10 @@ class SafetyScoreCard extends StatelessWidget {
                     ),
                     Text(
                       subtitle,
-                      style: const TextStyle(fontSize: 11, color: Colors.black54),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.black54,
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -143,9 +146,10 @@ Future<void> showSafetyDetailsSheet({
               ),
             ),
             const SizedBox(height: 18),
-            Text(title,
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text(
+              title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 12),
             Row(
               children: [
@@ -158,14 +162,16 @@ Future<void> showSafetyDetailsSheet({
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text("/ 100  ·  ${result.label}",
-                    style: TextStyle(fontSize: 16, color: result.color)),
+                Text(
+                  "/ 100  ·  ${result.label}",
+                  style: TextStyle(fontSize: 16, color: result.color),
+                ),
               ],
             ),
             const SizedBox(height: 4),
             Text(
               "${result.incidentCount} incident(s) within "
-              "${(radiusMeters / 1000).toStringAsFixed(0)} km",
+              "${SafetyScoreService.formatRadius(radiusMeters)}",
               style: const TextStyle(color: Colors.black54),
             ),
             const SizedBox(height: 14),
@@ -178,16 +184,18 @@ Future<void> showSafetyDetailsSheet({
                   child: Row(
                     children: [
                       Expanded(child: Text(e.key)),
-                      Text("${e.value}",
-                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                      Text(
+                        "${e.value}",
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ],
                   ),
                 ),
               ),
             const SizedBox(height: 10),
             const Text(
-              "Score considers severity, how recent and how close each report "
-              "is, and whether it has been verified.",
+              "Report-based estimate, not a guarantee of safety. "
+              "Score considers severity, time, distance and incident status.",
               style: TextStyle(fontSize: 11, color: Colors.black45),
             ),
           ],
