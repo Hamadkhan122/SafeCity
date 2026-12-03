@@ -81,8 +81,11 @@ class _PhotoCheckIndicatorState extends State<PhotoCheckIndicator>
           return _row(
             value: t,
             color: Color.lerp(_red, _yellow, pulse)!,
-            center:
-                const Icon(Icons.auto_awesome, color: Colors.white, size: 20),
+            center: const Icon(
+              Icons.auto_awesome,
+              color: Colors.white,
+              size: 20,
+            ),
             title: "AI is verifying your photo...",
             subtitle: "Checking the incident and that it is a live photo",
           );
@@ -117,8 +120,11 @@ class _PhotoCheckIndicatorState extends State<PhotoCheckIndicator>
           value: x,
           color: color,
           center: done
-              ? Icon(v.passed ? Icons.check_rounded : Icons.close_rounded,
-                  color: Colors.white, size: 24)
+              ? Icon(
+                  v.passed ? Icons.check_rounded : Icons.close_rounded,
+                  color: Colors.white,
+                  size: 24,
+                )
               : const Icon(Icons.auto_awesome, color: Colors.white, size: 20),
           title: done
               ? (v.passed ? "Photo verified" : "Photo rejected")
@@ -170,15 +176,19 @@ class _PhotoCheckIndicatorState extends State<PhotoCheckIndicator>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
-                    style: TextStyle(
-                        color: color == Colors.white38 ? Colors.white : color,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14)),
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: color == Colors.white38 ? Colors.white : color,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
                 const SizedBox(height: 3),
-                Text(subtitle,
-                    style:
-                        const TextStyle(color: Colors.white70, fontSize: 12)),
+                Text(
+                  subtitle,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
               ],
             ),
           ),

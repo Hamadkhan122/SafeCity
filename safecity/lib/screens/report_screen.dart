@@ -1,11 +1,13 @@
-import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geocoding/geocoding.dart';
+
 import 'my_reports_screen.dart';
 import '../services/notification_service.dart';
 import '../services/aive_service.dart';
@@ -13,6 +15,12 @@ import '../services/tflite_image_classifier.dart';
 import '../services/cloudinary_service.dart';
 import '../widgets/photo_check_indicator.dart';
 import '../services/report_strike_service.dart';
+
+class _ReportFailure implements Exception {
+  final String message;
+  final String? settings;
+  const _ReportFailure(this.message, {this.settings});
+}
 
 class ReportScreen extends StatefulWidget {
   const ReportScreen({super.key});
@@ -30,158 +38,334 @@ class _ReportScreenState extends State<ReportScreen> {
 
   static const int minDescLength = 20;
   static const int maxDescLength = 250;
+  // Screen-local theme, like the Live Map toggle. The draft stays intact.
+  bool _darkReport = false;
+  static const _heroNavy = Color(0xff081B35);
+  static const _actionBlue = Color(0xff2563EB);
+  Color get _navy => _darkReport ? const Color(0xffF1F5F9) : _heroNavy;
+  Color get _blue => _darkReport ? const Color(0xff93C5FD) : _actionBlue;
+  Color get _muted =>
+      _darkReport ? const Color(0xffB1C2D8) : const Color(0xff52647B);
+  Color get _surface =>
+      _darkReport ? const Color(0xff0B1425) : const Color(0xffF3F6FB);
+  Color get _cardColor => _darkReport ? const Color(0xff142238) : Colors.white;
+  Color get _border =>
+      _darkReport ? const Color(0xff34465E) : const Color(0xffE0E7F0);
+  Color get _green =>
+      _darkReport ? const Color(0xff6EE7B7) : const Color(0xff047857);
+  Color get _red =>
+      _darkReport ? const Color(0xffFCA5A5) : const Color(0xffB91C1C);
+  Color get _amber =>
+      _darkReport ? const Color(0xffFCD34D) : const Color(0xff92400E);
+  Color get _selectedSurface =>
+      _darkReport ? const Color(0xff203B60) : const Color(0xffEFF6FF);
 
-  /// Real submit steps (the progress card shows which one is running).
-  static const List<String> _loadingMessages = [
-    "Getting your exact location",
-    "Uploading photo",
-    "AI verifying report",
-    "Saving report",
+  ThemeData get _reportTheme => ThemeData.from(
+    useMaterial3: true,
+    colorScheme:
+        ColorScheme.fromSeed(
+          seedColor: _actionBlue,
+          brightness: _darkReport ? Brightness.dark : Brightness.light,
+        ).copyWith(
+          surface: _cardColor,
+          primary: _blue,
+          error: _red,
+          onSurface: _navy,
+          onSurfaceVariant: _muted,
+          onPrimary: _darkReport ? _heroNavy : Colors.white,
+        ),
+  );
+
+  void _toggleReportTheme() {
+    setState(() => _darkReport = !_darkReport);
+  }
+
+  static const _categories = <(String, IconData, Color)>[
+    ('Accident', Icons.car_crash, Color(0xffDC2626)),
+    ('Fire', Icons.local_fire_department, Color(0xffEA580C)),
+    ('Road Damage', Icons.construction, Color(0xffA16207)),
+    ('Fight', Icons.front_hand, Color(0xff7C3AED)),
+    ('Harassment', Icons.person_off, Color(0xffBE185D)),
   ];
 
-  final List<Map<String, String>> categories = const [
-    {"label": "Accident", "emoji": "🚗"},
-    {"label": "Fire", "emoji": "🔥"},
-    {"label": "Road Damage", "emoji": "🛣"},
-    {"label": "Fight", "emoji": "👊"},
-    {"label": "Harassment", "emoji": "👤"},
+  static const _loadingMessages = [
+    'Checking account and refreshing GPS',
+    'Verifying incident with AI',
+    'Uploading photo evidence',
+    'Saving your report',
+    'Finishing submission',
   ];
 
   File? image;
-  DateTime? imageCapturedAt; // AIVE timestamp validation
-
-  // Live AI photo check (runs right after capture / category change)
+  DateTime? imageCapturedAt;
   ImageAnalysis? _photoAnalysis;
   String? _photoAnalysisCategory;
   bool _photoChecking = false;
+  bool _picking = false;
   int _photoCheckRun = 0;
-
-  // False-report strikes / restriction (ReportStrikeService)
   ReporterStanding? _standing;
+  int _standingRun = 0;
   bool loading = false;
   Position? currentPosition;
-  String selectedCategory = "Accident";
-
+  String selectedCategory = 'Accident';
+  bool _categoryChosen = false;
   String? currentAddress;
-  bool loadingAddress = false;
-
-  int descLength = 0;
-
-  Timer? _clockTimer;
-  DateTime _now = DateTime.now();
-
-  Timer? _loadingMessageTimer;
+  bool _locating = false;
+  String? _locationError;
+  String? _locationSettings;
+  String? _submissionError;
   int _loadingMessageIndex = 0;
+
+  bool get _descriptionReady {
+    final length = descriptionController.text.trim().length;
+    return length >= minDescLength && length <= maxDescLength;
+  }
+
+  bool get _busy => loading || _picking || _photoChecking || _locating;
+  bool get _restricted => _standing?.isRestricted == true;
+
+  // This is a preliminary photo check, not the full AIVE verdict.
+  PhotoVerdict? get _photoVerdict {
+    final analysis = _photoAnalysis;
+    if (image == null ||
+        !_categoryChosen ||
+        _photoChecking ||
+        analysis == null ||
+        analysis.categoryScore == null ||
+        _photoAnalysisCategory != selectedCategory) {
+      return null;
+    }
+    return AiveService.photoVerdict(selectedCategory, analysis);
+  }
+
+  bool get _photoReady =>
+      imageCapturedAt != null && _photoVerdict?.passed == true;
+  bool get _locationReady => currentPosition != null && !_locating;
+  bool get _canSubmit =>
+      !_busy &&
+      !_restricted &&
+      auth.currentUser != null &&
+      _categoryChosen &&
+      _descriptionReady &&
+      _locationReady &&
+      _photoReady;
+
+  String get _readinessMessage {
+    if (_restricted) return 'Review your account warning details.';
+    if (auth.currentUser == null) return 'Sign in to submit a report.';
+    if (_picking) return 'Waiting for the camera.';
+    if (_photoChecking) return 'Checking your photo. Please wait.';
+    if (!_categoryChosen) return 'Choose an incident category.';
+    if (!_descriptionReady) return 'Enter a description of 20–250 characters.';
+    if (_locating) return 'Getting your location.';
+    if (!_locationReady) return 'Refresh GPS to continue.';
+    if (image == null) return 'Capture a live incident photo.';
+    if (_photoVerdict == null) {
+      return 'Retry the photo check or retake your photo.';
+    }
+    if (!_photoReady) return 'Retake a clear live photo to continue.';
+    return 'Ready for full AI verification.';
+  }
+
+  int get _completedSteps =>
+      (_categoryChosen ? 1 : 0) +
+      (_descriptionReady ? 1 : 0) +
+      (_locationReady ? 1 : 0) +
+      (_photoReady ? 1 : 0);
 
   @override
   void initState() {
     super.initState();
-
+    descriptionController.addListener(_onDescriptionChanged);
     getCurrentLocation();
     _loadStanding();
+  }
 
-    descriptionController.addListener(() {
-      setState(() {
-        descLength = descriptionController.text.length;
-      });
-    });
-
-    _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
-    });
+  void _onDescriptionChanged() {
+    if (mounted && !loading) setState(() => _submissionError = null);
   }
 
   @override
   void dispose() {
+    _photoCheckRun++;
+    _standingRun++;
+    descriptionController.removeListener(_onDescriptionChanged);
     descriptionController.dispose();
-    _clockTimer?.cancel();
-    _loadingMessageTimer?.cancel();
     super.dispose();
   }
 
-  // ===============================
-  // Location + reverse geocoding
-  // ===============================
-  Future<void> getCurrentLocation() async {
-    try {
-      LocationPermission permission = await Geolocator.checkPermission();
-
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-
-      if (permission == LocationPermission.denied) return;
-      if (permission == LocationPermission.deniedForever) return;
-
-      currentPosition = await Geolocator.getCurrentPosition();
-
-      if (mounted) setState(() {});
-
-      await _reverseGeocode();
-    } catch (e) {
-      debugPrint("getCurrentLocation error: $e");
-    }
+  void _message(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _reverseGeocode() async {
-    if (currentPosition == null) return;
-
-    setState(() => loadingAddress = true);
-
-    try {
-      final placemarks = await placemarkFromCoordinates(
-        currentPosition!.latitude,
-        currentPosition!.longitude,
+  // A single fresh fix, never manually edited. Low accuracy is still scored
+  // by the existing verification engine rather than being treated as fake GPS.
+  Future<Position> _readPosition() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      throw const _ReportFailure(
+        'Turn on device location and try again.',
+        settings: 'location',
       );
-
-      if (placemarks.isNotEmpty) {
-        final p = placemarks.first;
-        final parts = [
-          p.name,
-          p.subLocality,
-          p.locality,
-        ].where((e) => e != null && e.trim().isNotEmpty).toSet().toList();
-        currentAddress = parts.isNotEmpty ? parts.join(", ") : null;
-      }
-    } catch (e) {
-      debugPrint("reverse geocode error: $e");
-      currentAddress = null;
-    } finally {
-      if (mounted) setState(() => loadingAddress = false);
     }
-  }
-
-  // ===============================
-  // Photo capture with size validation
-  // ===============================
-  Future<void> pickCamera() async {
-    final XFile? file = await picker.pickImage(
-      source: ImageSource.camera,
-      imageQuality: 70,
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.deniedForever) {
+      throw const _ReportFailure(
+        'Allow location access in app settings.',
+        settings: 'app',
+      );
+    }
+    if (permission == LocationPermission.denied) {
+      throw const _ReportFailure('Location permission is required. Tap retry.');
+    }
+    final position = await Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        timeLimit: Duration(seconds: 15),
+      ),
     );
+    if (!position.latitude.isFinite ||
+        !position.longitude.isFinite ||
+        position.latitude.abs() > 90 ||
+        position.longitude.abs() > 180 ||
+        DateTime.now().difference(position.timestamp) >
+            const Duration(minutes: 2)) {
+      throw const _ReportFailure('A fresh GPS fix is unavailable. Try again.');
+    }
+    return position;
+  }
 
-    if (file == null) return;
+  Future<String?> _addressFor(Position position) async {
+    try {
+      final places = await placemarkFromCoordinates(
+        position.latitude,
+        position.longitude,
+      ).timeout(const Duration(seconds: 6));
+      if (places.isEmpty) return null;
+      final p = places.first;
+      final parts = [p.name, p.subLocality, p.locality, p.administrativeArea]
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toSet();
+      return parts.isEmpty ? null : parts.join(', ');
+    } catch (_) {
+      // Coordinates remain usable when reverse geocoding is unavailable.
+      return null;
+    }
+  }
 
-    final selected = File(file.path);
-    final sizeInBytes = await selected.length();
-    const maxSizeBytes = 5 * 1024 * 1024;
-
-    if (sizeInBytes > maxSizeBytes) {
+  Future<void> getCurrentLocation() async {
+    if (!mounted || loading || _locating) return;
+    setState(() {
+      _locating = true;
+      _locationError = null;
+      _locationSettings = null;
+    });
+    try {
+      final position = await _readPosition();
+      final address = await _addressFor(position);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Image too large. Max size is 5 MB.")),
-      );
+      setState(() {
+        currentPosition = position;
+        currentAddress = address;
+      });
+    } on _ReportFailure catch (e) {
+      if (!mounted) return;
+      setState(() {
+        currentPosition = null;
+        currentAddress = null;
+        _locationError = e.message;
+        _locationSettings = e.settings;
+      });
+    } catch (e) {
+      debugPrint('Report GPS failed: ${e.runtimeType}');
+      if (!mounted) return;
+      setState(() {
+        currentPosition = null;
+        currentAddress = null;
+        _locationError =
+            'Could not obtain GPS. Move to an open area and retry.';
+      });
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  Future<void> _openLocationSettings() async {
+    try {
+      if (_locationSettings == 'app') {
+        await Geolocator.openAppSettings();
+      } else {
+        await Geolocator.openLocationSettings();
+      }
+    } catch (_) {
+      _message('Open device settings to allow location access.');
+    }
+  }
+
+  Future<void> _loadStanding() async {
+    final run = ++_standingRun;
+    final uid = auth.currentUser?.uid;
+    try {
+      final standing = await ReportStrikeService().standing(uid);
+      if (mounted && run == _standingRun && auth.currentUser?.uid == uid) {
+        setState(() => _standing = standing);
+      }
+    } catch (e) {
+      debugPrint('Report standing check failed: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> pickCamera() async {
+    if (!mounted || loading || _picking || _photoChecking) return;
+    if (!_categoryChosen) {
+      _message('Select an incident category first.');
       return;
     }
+    setState(() => _picking = true);
+    try {
+      final file = await picker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 70,
+      );
+      if (file == null || !mounted) return;
+      final capturedAt = DateTime.now();
+      final selected = File(file.path);
+      final size = await selected.length();
+      if (!mounted) return;
+      if (size <= 0 || size > 5 * 1024 * 1024) {
+        _message('Capture a valid photo no larger than 5 MB.');
+        return;
+      }
+      setState(() {
+        image = selected;
+        imageCapturedAt = capturedAt;
+        _resetPhotoCheck();
+      });
+      await _runPhotoCheck();
+    } catch (e) {
+      debugPrint('Report camera failed: ${e.runtimeType}');
+      _message(
+        'Could not capture a photo. Check camera permission and try again.',
+      );
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
 
-    setState(() {
-      image = selected;
-      imageCapturedAt = DateTime.now();
-    });
-    _runPhotoCheck();
+  void _resetPhotoCheck() {
+    _photoCheckRun++;
+    _photoAnalysis = null;
+    _photoAnalysisCategory = null;
+    _photoChecking = false;
   }
 
   void removeImage() {
+    if (loading || _picking || _photoChecking) return;
     setState(() {
       image = null;
       imageCapturedAt = null;
@@ -189,48 +373,35 @@ class _ReportScreenState extends State<ReportScreen> {
     });
   }
 
-  Future<void> _loadStanding() async {
-    try {
-      final s = await ReportStrikeService().standing(auth.currentUser?.uid);
-      if (mounted) setState(() => _standing = s);
-    } catch (e) {
-      debugPrint("Standing check failed: $e");
-    }
+  void _chooseCategory(String category) {
+    if (loading || _picking || _photoChecking) return;
+    if (_categoryChosen && selectedCategory == category) return;
+    setState(() {
+      selectedCategory = category;
+      _categoryChosen = true;
+      _resetPhotoCheck();
+    });
+    if (image != null) _runPhotoCheck();
   }
 
-  void _resetPhotoCheck() {
-    _photoCheckRun++; // ignore any check still running
-    _photoAnalysis = null;
-    _photoAnalysisCategory = null;
-    _photoChecking = false;
-  }
-
-  /// Runs the on-device image model on the captured photo for the selected
-  /// category and shows the result under the photo (red -> yellow -> green).
   Future<void> _runPhotoCheck() async {
     final file = image;
-    if (file == null) return;
+    if (!mounted || file == null) return;
     final run = ++_photoCheckRun;
     final category = selectedCategory;
     setState(() {
       _photoChecking = true;
+      _submissionError = null;
       _photoAnalysis = null;
       _photoAnalysisCategory = null;
     });
-
     ImageAnalysis? result;
     try {
-      final r = await Future.wait<dynamic>([
-        const TfliteImageClassifier().analyze(category, file),
-        // keep the animation visible for a moment even on fast phones
-        Future.delayed(const Duration(milliseconds: 1200)),
-      ]);
-      result = r[0] as ImageAnalysis?;
+      result = await const TfliteImageClassifier().analyze(category, file);
     } catch (e) {
-      debugPrint("Photo check failed: $e");
+      debugPrint('Report photo check failed: ${e.runtimeType}');
     }
-
-    if (!mounted || run != _photoCheckRun) return; // outdated check
+    if (!mounted || run != _photoCheckRun) return;
     setState(() {
       _photoChecking = false;
       _photoAnalysis = result;
@@ -238,9 +409,6 @@ class _ReportScreenState extends State<ReportScreen> {
     });
   }
 
-  // ===============================
-  // Sequential Report ID generator (RP-1001, RP-1002, ...)
-  // ===============================
   Future<String> _generateReportId() async {
     final counterRef = firestore.collection("meta").doc("counters");
 
@@ -251,7 +419,7 @@ class _ReportScreenState extends State<ReportScreen> {
       if (snapshot.exists) {
         final data = snapshot.data();
         if (data != null && data.containsKey("reportCount")) {
-          current = data["reportCount"] as int;
+          current = (data["reportCount"] as num).toInt();
         }
       }
 
@@ -265,1254 +433,1307 @@ class _ReportScreenState extends State<ReportScreen> {
     });
   }
 
-  // ===============================
-  // submitReport()
-  // ===============================
   Future<void> submitReport() async {
-    if (_standing?.isRestricted == true) {
+    if (!mounted || _busy) return;
+    if (_restricted) {
       _showStrikeDetails();
       return;
     }
-
-    if (!_formKey.currentState!.validate()) {
+    if (!_categoryChosen) {
+      _message('Choose an incident category.');
       return;
     }
-
-    if (currentPosition == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Current location not found.")),
-      );
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!_canSubmit) {
+      _message(_readinessMessage);
       return;
     }
-
-    // AIVE needs a live photo to verify the incident.
-    if (image == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Please capture a live photo of the incident."),
-        ),
-      );
+    final file = image;
+    final capturedAt = imageCapturedAt;
+    final uid = auth.currentUser?.uid;
+    if (file == null || capturedAt == null) {
+      _message('Capture a live incident photo first.');
       return;
     }
-
+    if (uid == null) {
+      _message('Sign in before reporting an incident.');
+      return;
+    }
+    // Freeze the draft for the complete async operation.
+    final category = selectedCategory;
+    final description = descriptionController.text.trim();
+    final photoAnalysis = _photoAnalysisCategory == category
+        ? _photoAnalysis
+        : null;
+    FocusScope.of(context).unfocus();
     setState(() {
       loading = true;
+      _submissionError = null;
       _loadingMessageIndex = 0;
     });
-
-    _loadingMessageTimer?.cancel();
     void step(int i) {
       if (mounted) setState(() => _loadingMessageIndex = i);
     }
 
-    final messenger = ScaffoldMessenger.of(context);
-
+    var saved = false;
     try {
-      final reportId = await _generateReportId();
-
-      // ---- Refresh GPS fix right before submit (AIVE timestamp check) ----
-      try {
-        currentPosition = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 10),
-          ),
+      final run = ++_standingRun;
+      final standing = await ReportStrikeService().standing(uid);
+      if (!mounted || auth.currentUser?.uid != uid) return;
+      if (run == _standingRun) setState(() => _standing = standing);
+      if (standing.isRestricted) {
+        throw const _ReportFailure(
+          'Reporting is restricted. See the warning details.',
         );
-      } catch (_) {
-        // keep the earlier fix; AIVE will score its age
       }
-
-      // ---- Upload captured photo to Cloudinary (free storage) ----
+      final position = await _readPosition();
+      final address = await _addressFor(position);
+      if (!mounted) return;
+      setState(() {
+        currentPosition = position;
+        currentAddress = address;
+        _locationError = null;
+        _locationSettings = null;
+      });
       step(1);
-      String imageUrl = "";
-      if (image != null) {
+      // Do not publish a Pending report if the verification service fails.
+      final aive = await AiveService(classifier: const TfliteImageClassifier())
+          .verify(
+            category: category,
+            position: position,
+            userId: uid,
+            description: description,
+            image: file,
+            imageCapturedAt: capturedAt,
+            imageAnalysis: photoAnalysis,
+          )
+          .timeout(const Duration(seconds: 30));
+      if (!mounted || auth.currentUser?.uid != uid) return;
+      if (aive.status != AiveStatus.verified &&
+          aive.status != AiveStatus.suspicious) {
+        throw const _ReportFailure(
+          'AI verification did not complete. Please retry.',
+        );
+      }
+      step(2);
+      final reportId = await _generateReportId();
+      final imageUrl = await CloudinaryService.uploadReportImage(
+        file,
+        reportId,
+      ).timeout(const Duration(seconds: 45));
+      if (imageUrl.trim().isEmpty) {
+        throw const _ReportFailure(
+          'Photo upload failed. Your draft is still available.',
+        );
+      }
+      if (!mounted || auth.currentUser?.uid != uid) return;
+      step(3);
+      // Preserve the existing Firestore schema. Do not time out a write that
+      // may still commit later and then automatically submit a second copy.
+      await firestore.collection('reports').add({
+        'reportId': reportId,
+        'category': category,
+        'description': description,
+        'latitude': position.latitude,
+        'longitude': position.longitude,
+        'address': address ?? '',
+        'gpsAccuracy': position.accuracy,
+        'imageUrl': imageUrl,
+        'imageCapturedAt': Timestamp.fromDate(capturedAt),
+        'status': aive.status,
+        'confidence': aive.confidence,
+        'aive': aive.toMap(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'userId': uid,
+        'strike': ReportStrikeService.strikeFromFlags(aive.flags),
+      });
+      saved = true;
+      step(4);
+      bool alertCreated = false;
+      if (aive.isVerified) {
         try {
-          imageUrl = await CloudinaryService.uploadReportImage(
-            image!,
-            reportId,
-          );
+          final phrase = address == null || address.isEmpty
+              ? ''
+              : ' near $address';
+          await NotificationService()
+              .createNotification(
+                title: '$category Reported',
+                message:
+                    'A ${category.toLowerCase()} has been reported$phrase.',
+                category: category,
+                latitude: position.latitude,
+                longitude: position.longitude,
+                userId: uid,
+              )
+              .timeout(const Duration(seconds: 12));
+          alertCreated = true;
         } catch (e) {
-          debugPrint("Image upload failed: $e");
+          // An alert failure must never turn a saved report into a failed submission.
+          debugPrint('Report alert unconfirmed: ${e.runtimeType}');
         }
       }
-
-      // ---- AIVE: automatic verification (no admin) ----
-      step(2);
-      // If AIVE fails for any reason the report is still saved exactly
-      // like before (status "Pending") — submission never breaks.
-      AiveResult aive;
-      try {
-        aive = await AiveService(classifier: const TfliteImageClassifier())
-            .verify(
-              category: selectedCategory,
-              position: currentPosition!,
-              userId: auth.currentUser?.uid,
-              description: descriptionController.text.trim(),
-              image: image,
-              imageCapturedAt: imageCapturedAt,
-              imageAnalysis: _photoAnalysisCategory == selectedCategory
-                  ? _photoAnalysis
-                  : null,
-            )
-            .timeout(const Duration(seconds: 20));
-      } catch (e) {
-        debugPrint("AIVE failed: $e");
-        aive = const AiveResult(
-          status: "Pending",
-          confidence: 0.5,
-          imageScore: 0,
-          gpsScore: 0,
-          timeScore: 0,
-          nearbyScore: 0,
-          flags: ["AI verification unavailable — saved as Pending"],
-        );
-      }
-
-      step(3);
-      await firestore.collection("reports").add({
-        "reportId": reportId,
-        "category": selectedCategory,
-        "description": descriptionController.text.trim(),
-        "latitude": currentPosition!.latitude,
-        "longitude": currentPosition!.longitude,
-        "address": currentAddress ?? "",
-        "gpsAccuracy": currentPosition!.accuracy,
-        "imageUrl": imageUrl,
-        "imageCapturedAt": imageCapturedAt != null
-            ? Timestamp.fromDate(imageCapturedAt!)
-            : null,
-        "status": aive.status,
-        "confidence": aive.confidence,
-        "aive": aive.toMap(),
-        "createdAt": FieldValue.serverTimestamp(),
-        "userId": auth.currentUser?.uid,
-        // false-report strike (proof = this report's photo + AIVE flags)
-        "strike": ReportStrikeService.strikeFromFlags(aive.flags),
-      });
-
-      final locationPhrase =
-          (currentAddress != null && currentAddress!.isNotEmpty)
-          ? " near $currentAddress"
-          : "";
-
-      // UC-10 BR-1: only verified reports notify nearby users.
-      if (aive.isPublic) {
-        await NotificationService().createNotification(
-          title: "$selectedCategory Reported",
-          message:
-              "A ${selectedCategory.toLowerCase()} has been reported$locationPhrase.",
-          category: selectedCategory,
-          latitude: currentPosition!.latitude,
-          longitude: currentPosition!.longitude,
-          userId: auth.currentUser?.uid,
-        );
-      }
-
+      if (!mounted) return;
       descriptionController.clear();
-      image = null;
-      imageCapturedAt = null;
-      _resetPhotoCheck();
-      setState(() {});
-
-      if (!context.mounted) return;
-
-      await _loadStanding(); // a new strike may restrict the account
-      if (!context.mounted) return;
-      await _showSuccessDialog(reportId, aive);
+      setState(() {
+        image = null;
+        imageCapturedAt = null;
+        _categoryChosen = false;
+        _resetPhotoCheck();
+      });
+      await _loadStanding();
+      if (!mounted) return;
+      await _showSuccessDialog(reportId, aive, alertCreated: alertCreated);
+    } on _ReportFailure catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submissionError = e.message;
+        if (e.settings != null) {
+          currentPosition = null;
+          currentAddress = null;
+          _locationError = e.message;
+          _locationSettings = e.settings;
+        }
+      });
+      _message(e.message);
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
+      debugPrint(
+        'Report submission failed at step $_loadingMessageIndex: ${e.runtimeType}',
+      );
+      if (!mounted) return;
+      final message = saved
+          ? 'Report saved. Check My Reports for details.'
+          : switch (_loadingMessageIndex) {
+              0 =>
+                'Could not confirm account status or GPS. Check access and retry.',
+              1 => 'AI verification unavailable. Your draft has been retained.',
+              2 =>
+                'Photo upload or report ID allocation failed. Check your connection.',
+              _ => 'Save not confirmed. Check My Reports before retrying.',
+            };
+      setState(() => _submissionError = message);
+      _message(message);
     } finally {
-      _loadingMessageTimer?.cancel();
-      if (context.mounted) {
-        setState(() {
-          loading = false;
-        });
-      }
+      if (mounted) setState(() => loading = false);
     }
   }
 
-  Future<void> _showSuccessDialog(String reportId, AiveResult aive) {
+  Future<void> _showSuccessDialog(
+    String reportId,
+    AiveResult aive, {
+    required bool alertCreated,
+  }) {
+    final verified = aive.isVerified;
+    final color = verified ? _green : _red;
+    final strike = ReportStrikeService.strikeFromFlags(aive.flags);
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) {
-        return AlertDialog(
+      builder: (dialogContext) => Theme(
+        data: _reportTheme,
+        child: AlertDialog(
+          backgroundColor: _cardColor,
+          surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(24),
           ),
-          title: const Column(
+          title: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text("✅", style: TextStyle(fontSize: 40)),
-              SizedBox(height: 8),
+              _iconTile(
+                verified ? Icons.check_circle_outline : Icons.gpp_bad_outlined,
+                color,
+                size: 58,
+              ),
+              const SizedBox(height: 14),
               Text(
-                "Report Submitted",
-                style: TextStyle(fontWeight: FontWeight.bold),
+                verified ? 'Report verified' : 'Report saved · Rejected',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: _navy,
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ],
           ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  aive.isPublic
-                      ? "Thank you. Your report has been received.\n\nNearby users will be notified."
-                      : "Your report has been received but was flagged by AI verification and will not be shown publicly.",
+                  verified
+                      ? (alertCreated
+                            ? 'Your verified report is saved. An incident alert was created.'
+                            : 'Your verified report is saved. Alert creation could not be confirmed.')
+                      : 'AI rejected this report. It is saved in your history but will not appear on the public map.',
+                  style: TextStyle(color: _muted, fontSize: 13),
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  "AI Verification: ${aive.status == AiveStatus.suspicious ? "Rejected" : aive.status} "
-                  "(${(aive.confidence * 100).round()}/100 points)",
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: aive.status == AiveStatus.verified
-                        ? Colors.green
-                        : aive.status == AiveStatus.suspicious
-                        ? Colors.red
-                        : Colors.grey,
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: .08),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        '${(aive.confidence * 100).round()}/100',
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 28,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        'Verification score',
+                        style: TextStyle(color: _muted, fontSize: 12),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        reportId,
+                        style: TextStyle(
+                          color: _navy,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                if (ReportStrikeService.strikeFromFlags(aive.flags) !=
-                    null) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.red.shade200),
-                    ),
-                    child: Text(
-                      "⚠ False-report warning "
-                      "${_standing?.count ?? 1}/${ReportStrikeService.restrictAt}: "
-                      "${StrikeReason.label(ReportStrikeService.strikeFromFlags(aive.flags)!)}"
-                      "${_standing?.isRestricted == true ? "\nReporting is now restricted." : ""}",
-                      style: TextStyle(
-                        color: Colors.red.shade800,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      textAlign: TextAlign.center,
+                if (strike != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'False-report warning: ${StrikeReason.label(strike)}. ${_standing?.isRestricted == true ? "Reporting is now restricted." : "See warning details in the report screen."}',
+                    style: TextStyle(
+                      color: _red,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
                 if (aive.checks.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  if (!aive.isVerified)
-                    Text(
-                      "Rejected because: "
-                      "${aive.failedChecks.map((c) => c.name).join(", ")}",
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.red,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  const SizedBox(height: 6),
-                  // Every check with pass / fail and the reason
+                  const SizedBox(height: 14),
+                  Text(
+                    'Verification details',
+                    style: TextStyle(color: _navy, fontWeight: FontWeight.w800),
+                  ),
                   for (final c in aive.checks)
                     Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      padding: const EdgeInsets.only(top: 10),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Icon(
-                            c.passed ? Icons.check_circle : Icons.cancel,
-                            size: 16,
-                            color: c.passed ? Colors.green : Colors.red,
+                            c.passed ? Icons.check_circle : Icons.error_outline,
+                            color: c.passed ? _green : _red,
+                            size: 18,
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 8),
                           Expanded(
-                            child: Text(
-                              "${c.title}: ${c.detail}",
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: c.passed
-                                    ? Colors.black54
-                                    : Colors.red.shade700,
-                              ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  c.title,
+                                  style: TextStyle(
+                                    color: _navy,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                Text(
+                                  c.detail,
+                                  style: TextStyle(color: _muted, fontSize: 12),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
                 ] else if (aive.flags.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  ...aive.flags.map(
-                    (f) => Text(
-                      "• $f",
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.black54,
-                      ),
-                      textAlign: TextAlign.center,
+                  const SizedBox(height: 12),
+                  for (final flag in aive.flags)
+                    Text(
+                      '• $flag',
+                      style: TextStyle(color: _muted, fontSize: 12),
                     ),
-                  ),
                 ],
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    "Report ID: #$reportId",
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
               ],
             ),
           ),
-          actionsAlignment: MainAxisAlignment.spaceBetween,
           actions: [
             TextButton(
               onPressed: () {
                 Navigator.pop(dialogContext);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const MyReportsScreen()),
-                );
+                if (mounted) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MyReportsScreen(initialDark: _darkReport),
+                    ),
+                  );
+                }
               },
-              child: const Text("View Reports"),
+              child: const Text('View reports'),
             ),
-            ElevatedButton(
+            FilledButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text("Done"),
+              child: const Text('Done'),
             ),
           ],
-        );
-      },
+        ),
+      ),
     );
   }
 
-  // ===============================
-  // Progress helpers
-  // ===============================
-  int get _completedSteps {
-    int count = 0;
-    if (currentPosition != null) count++;
-    count++; // category always has a default selection
-    if (image != null) count++;
-    return count;
-  }
-
-  // ===============================
-  // UI sections
-  // ===============================
-  Widget _buildHeroHeader() {
-    const months = [
-      "January",
-      "February",
-      "March",
-      "April",
-      "May",
-      "June",
-      "July",
-      "August",
-      "September",
-      "October",
-      "November",
-      "December",
-    ];
-    final dateText = "${_now.day} ${months[_now.month - 1]} ${_now.year}";
-    final timeText =
-        "${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}";
-
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.fromLTRB(
-        24,
-        MediaQuery.of(context).padding.top + 16,
-        24,
-        24,
+  void _showStrikeDetails() {
+    final st = _standing;
+    if (!mounted || st == null || loading) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xff071B52), Color(0xff123a8f)],
-        ),
-        borderRadius: BorderRadius.only(
-          bottomLeft: Radius.circular(28),
-          bottomRight: Radius.circular(28),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (Navigator.of(context).canPop())
-            IconButton(
-              onPressed: () => Navigator.of(context).maybePop(),
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-            ),
-          const SizedBox(height: 10),
-          Row(
-            children: const [
-              Icon(
-                Icons.warning_amber_rounded,
-                color: Colors.orangeAccent,
-                size: 34,
-              ),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  "Report an Incident",
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                  ),
+      builder: (_) => Theme(
+        data: _reportTheme,
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.6,
+          maxChildSize: 0.9,
+          builder: (_, controller) => ListView(
+            controller: controller,
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(
+                st.isRestricted
+                    ? "Reporting restricted until "
+                          "${st.restrictedUntil!.day}/${st.restrictedUntil!.month}/${st.restrictedUntil!.year}"
+                    : "False-report warnings: ${st.count}/${ReportStrikeService.restrictAt}",
+                style: TextStyle(
+                  color: _navy,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            "Help keep your city safe by reporting verified incidents.",
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-          const SizedBox(height: 18),
-          const Divider(color: Colors.white24),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.access_time,
-                    color: Colors.white70,
-                    size: 16,
+              const SizedBox(height: 6),
+              Text(
+                "Warnings are given only for clear evidence of a fake report: "
+                "a photo of a screen, fake GPS, duplicate or spam reports. "
+                "Warnings older than 30 days are removed automatically.",
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              for (final s in st.strikes)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _border),
                   ),
-                  const SizedBox(width: 6),
-                  Text(timeText, style: const TextStyle(color: Colors.white70)),
-                ],
-              ),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.calendar_today,
-                    color: Colors.white70,
-                    size: 16,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (s.imageUrl.isNotEmpty)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(
+                            s.imageUrl,
+                            width: 64,
+                            height: 64,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) =>
+                                const SizedBox(width: 64, height: 64),
+                          ),
+                        ),
+                      if (s.imageUrl.isNotEmpty) const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "#${s.reportId} · ${s.category}",
+                              style: TextStyle(
+                                color: _navy,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              "${s.at.day}/${s.at.month}/${s.at.year} "
+                              "${s.at.hour.toString().padLeft(2, '0')}:"
+                              "${s.at.minute.toString().padLeft(2, '0')}",
+                              style: TextStyle(color: _muted, fontSize: 11),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              StrikeReason.label(s.reason),
+                              style: TextStyle(
+                                color: _red,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            for (final e in s.evidence)
+                              Text(
+                                "• $e",
+                                style: TextStyle(color: _muted, fontSize: 11),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Text(dateText, style: const TextStyle(color: Colors.white70)),
-                ],
-              ),
+                ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProgressSection() {
-    const total = 4;
-    final done = _completedSteps;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            "STEP $done of $total",
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.8),
-              fontWeight: FontWeight.bold,
-              fontSize: 12,
-            ),
-          ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LinearProgressIndicator(
-              value: done / total,
-              minHeight: 8,
-              backgroundColor: Colors.white24,
-              valueColor: const AlwaysStoppedAnimation(Color(0xff66BB6A)),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 14,
-            runSpacing: 6,
-            children: [
-              _stepChip("Location", currentPosition != null),
-              _stepChip("Category", true),
-              _stepChip("Photo", image != null),
-              _stepChip("Submit", false),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _stepChip(String label, bool done) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          done ? Icons.check_circle : Icons.radio_button_unchecked,
-          size: 15,
-          color: done ? Colors.greenAccent : Colors.white38,
-        ),
-        const SizedBox(width: 4),
-        Text(
-          label,
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.8),
-            fontSize: 12,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _sectionTitle(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-          fontSize: 17,
         ),
       ),
     );
   }
 
-  Widget _buildCategoryCards() {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: categories.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 2.6,
-      ),
-      itemBuilder: (context, index) {
-        final cat = categories[index];
-        final selected = selectedCategory == cat["label"];
+  Widget _iconTile(IconData icon, Color color, {double size = 42}) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .10),
+      borderRadius: BorderRadius.circular(13),
+    ),
+    child: Icon(icon, color: color, size: size * .51),
+  );
 
-        return GestureDetector(
-          onTap: () {
-            if (selectedCategory == cat["label"]) return;
-            setState(() {
-              selectedCategory = cat["label"]!;
-            });
-            // the photo check depends on the category -> re-check
-            if (image != null) _runPhotoCheck();
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: selected ? const Color(0xff0A2E73) : Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: selected ? Colors.greenAccent : Colors.white24,
-                width: selected ? 2 : 1,
-              ),
-            ),
-            child: Row(
+  Widget _panel(Widget child) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: _cardColor,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: _border),
+    ),
+    child: child,
+  );
+
+  Widget _section(int index, String title, String subtitle, Widget child) =>
+      _panel(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(cat["emoji"]!, style: const TextStyle(fontSize: 22)),
+                Container(
+                  width: 29,
+                  height: 29,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _selectedSurface,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    '$index',
+                    style: TextStyle(color: _blue, fontWeight: FontWeight.w800),
+                  ),
+                ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    cat["label"]!,
-                    style: TextStyle(
-                      color: selected ? Colors.white : Colors.black87,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: _navy,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -.3,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        style: TextStyle(color: _muted, fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
-                if (selected)
-                  const Icon(
-                    Icons.check_circle,
-                    color: Colors.greenAccent,
-                    size: 18,
-                  ),
               ],
             ),
-          ),
-        );
-      },
-    );
-  }
+            const SizedBox(height: 16),
+            child,
+          ],
+        ),
+      );
 
-  Widget _buildDescriptionCard() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            "Describe the Incident",
-            style: TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextFormField(
-            controller: descriptionController,
-            maxLines: 5,
-            maxLength: maxDescLength,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              hintText: "Type details...",
-              hintStyle: const TextStyle(color: Colors.white38),
-              filled: true,
-              fillColor: Colors.white.withValues(alpha: 0.05),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none,
+  Widget _hero() => Container(
+    padding: const EdgeInsets.all(18),
+    decoration: BoxDecoration(
+      color: _heroNavy,
+      borderRadius: BorderRadius.circular(23),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 43,
+              height: 43,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: .12),
+                borderRadius: BorderRadius.circular(13),
               ),
-              counterText: "",
+              child: const Icon(Icons.shield_outlined, color: Colors.white),
             ),
-            validator: (value) {
-              if (value == null || value.trim().isEmpty) {
-                return "Please enter incident description";
-              }
-              if (value.trim().length < minDescLength) {
-                return "Description must be at least $minDescLength characters";
-              }
-              return null;
-            },
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Make your city safer',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'Report genuine incidents with live photo evidence and GPS.',
+                    style: TextStyle(
+                      color: Color(0xffC7D7EC),
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 19),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Report readiness',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            Text(
+              '$_completedSteps of 4',
+              style: const TextStyle(
+                color: Color(0xffBFD3FF),
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 9),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(
+            value: _completedSteps / 4,
+            minHeight: 6,
+            backgroundColor: Colors.white24,
+            color: const Color(0xff60A5FA),
           ),
-          const SizedBox(height: 6),
-          Align(
-            alignment: Alignment.centerRight,
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            _stepChip('Category', _categoryChosen),
+            _stepChip('Details', _descriptionReady),
+            _stepChip('Location', _locationReady),
+            _stepChip('Photo', _photoReady),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  Widget _stepChip(String label, bool complete) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(
+        complete ? Icons.check_circle : Icons.radio_button_unchecked,
+        size: 15,
+        color: complete ? const Color(0xff6EE7B7) : Colors.white54,
+      ),
+      const SizedBox(width: 5),
+      Text(
+        label,
+        style: const TextStyle(color: Color(0xffDCE7F7), fontSize: 12),
+      ),
+    ],
+  );
+
+  Widget _categoryCards() => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final columns = width < 270 ? 1 : 2;
+      return GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
+        itemCount: _categories.length,
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          mainAxisSpacing: 9,
+          crossAxisSpacing: 9,
+          mainAxisExtent: 67,
+        ),
+        itemBuilder: (context, i) {
+          final (label, icon, color) = _categories[i];
+          final selected = _categoryChosen && selectedCategory == label;
+          return Semantics(
+            button: true,
+            selected: selected,
+            child: Material(
+              color: selected ? _selectedSurface : _cardColor,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: selected ? _blue : _border,
+                  width: selected ? 1.5 : 1,
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: loading || _picking || _photoChecking
+                    ? null
+                    : () => _chooseCategory(label),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      _iconTile(
+                        icon,
+                        _darkReport
+                            ? Color.lerp(color, Colors.white, .40)!
+                            : color,
+                        size: 34,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 2,
+                          style: TextStyle(
+                            color: _navy,
+                            fontSize: 12,
+                            fontWeight: selected
+                                ? FontWeight.w800
+                                : FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (selected)
+                        Icon(Icons.check_circle, color: _blue, size: 15),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+
+  Widget _description() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      TextFormField(
+        controller: descriptionController,
+        enabled: !loading,
+        minLines: 3,
+        maxLines: 5,
+        maxLength: maxDescLength,
+        textCapitalization: TextCapitalization.sentences,
+        style: TextStyle(color: _navy, fontSize: 14),
+        decoration: InputDecoration(
+          hintText: 'What happened? Describe what you can see.',
+          hintStyle: TextStyle(color: _muted, fontSize: 13),
+          filled: true,
+          fillColor: _surface,
+          counterText: '',
+          contentPadding: const EdgeInsets.all(14),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: _border),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: _border),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: _blue, width: 1.5),
+          ),
+        ),
+        validator: (value) {
+          final length = (value ?? '').trim().length;
+          if (length < minDescLength) {
+            return 'Enter at least $minDescLength characters.';
+          }
+          if (length > maxDescLength) {
+            return 'Use at most $maxDescLength characters.';
+          }
+          return null;
+        },
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          Expanded(
             child: Text(
-              "$descLength / $maxDescLength",
+              _descriptionReady
+                  ? 'Description ready'
+                  : 'Minimum $minDescLength characters',
               style: TextStyle(
-                color: descLength < minDescLength
-                    ? Colors.orangeAccent
-                    : Colors.white54,
+                color: _descriptionReady ? _green : _muted,
                 fontSize: 12,
               ),
             ),
           ),
+          Text(
+            '${descriptionController.text.length}/$maxDescLength',
+            style: TextStyle(
+              color: _muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ],
       ),
+    ],
+  );
+
+  Widget _location() {
+    final p = currentPosition;
+    final color = p == null ? _amber : (p.accuracy <= 20 ? _green : _amber);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _iconTile(Icons.my_location, _blue),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _locating
+                        ? 'Getting your location…'
+                        : p == null
+                        ? 'Location unavailable'
+                        : 'Location acquired',
+                    style: TextStyle(
+                      color: _navy,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    _locating
+                        ? 'Please allow GPS access.'
+                        : p == null
+                        ? (_locationError ?? 'Tap refresh to get a GPS fix.')
+                        : (currentAddress ??
+                              'GPS coordinates available; address unavailable.'),
+                    style: TextStyle(color: _muted, fontSize: 12, height: 1.4),
+                  ),
+                ],
+              ),
+            ),
+            if (_locating)
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2, color: _blue),
+              )
+            else
+              IconButton(
+                tooltip: 'Refresh location',
+                onPressed: loading ? null : getCurrentLocation,
+                icon: Icon(Icons.refresh, color: _blue),
+              ),
+          ],
+        ),
+        if (p != null && !_locating) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _surface,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.gps_fixed, size: 16, color: color),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Estimated GPS accuracy: ${p.accuracy.toStringAsFixed(0)} m',
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                Text(
+                  '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}',
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'GPS is refreshed again when you submit.',
+                  style: TextStyle(color: _muted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (_locationSettings != null && !_locating)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: loading ? null : _openLocationSettings,
+              icon: const Icon(Icons.settings_outlined, size: 18),
+              label: const Text('Open settings'),
+            ),
+          ),
+      ],
     );
   }
 
-  Widget _accuracyBadge() {
-    if (currentPosition == null) return const SizedBox();
-
-    final accuracy = currentPosition!.accuracy;
-    Color color;
-    String label;
-
-    if (accuracy <= 10) {
-      color = Colors.green;
-      label = "High Accuracy";
-    } else if (accuracy <= 30) {
-      color = Colors.orange;
-      label = "Medium Accuracy";
-    } else {
-      color = Colors.red;
-      label = "Low Accuracy";
-    }
-
-    return Row(
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+  Widget _photo() {
+    final file = image;
+    final verdict = _photoVerdict;
+    if (file == null) {
+      return Material(
+        color: _surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(15),
+          side: BorderSide(color: _border),
         ),
-        const SizedBox(width: 6),
-        Text(
-          "${accuracy.toStringAsFixed(0)} m • $label",
-          style: TextStyle(
-            color: color,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(15),
+          onTap: loading || _picking ? null : pickCamera,
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              children: [
+                _iconTile(Icons.add_a_photo_outlined, _blue, size: 56),
+                const SizedBox(height: 12),
+                Text(
+                  _picking ? 'Opening camera…' : 'Capture live photo',
+                  style: TextStyle(
+                    color: _navy,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  'Camera only · Up to 5 MB',
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _categoryChosen
+                      ? 'Take a clear photo from a safe distance.'
+                      : 'Choose an incident category first.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+              ],
+            ),
           ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Image.file(
+            file,
+            height: 200,
+            width: double.infinity,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const SizedBox(
+              height: 160,
+              child: Center(child: Text('Photo unavailable. Retake it.')),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        PhotoCheckIndicator(
+          checking: _photoChecking,
+          unavailable: !_photoChecking && verdict == null,
+          verdict: verdict,
+        ),
+        if (!_photoChecking && verdict == null) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: loading || _picking ? null : _runPhotoCheck,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('Retry photo check'),
+          ),
+        ],
+        if (verdict?.passed == false) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Retake a clear live photo of the selected incident from a safe distance.',
+            style: TextStyle(
+              color: _red,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text(
+          'Photo check is preliminary. Full verification also checks the description, GPS, time and other reports.',
+          style: TextStyle(color: _muted, fontSize: 11, height: 1.4),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: loading || _picking || _photoChecking
+                    ? null
+                    : pickCamera,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Retake'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(foregroundColor: _red),
+                onPressed: loading || _picking || _photoChecking
+                    ? null
+                    : removeImage,
+                icon: const Icon(Icons.delete_outline, size: 18),
+                label: const Text('Remove'),
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
 
-  Widget _buildLocationCard() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: .06),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: currentPosition == null
-          ? const Row(
-              children: [
-                CircularProgressIndicator(color: Colors.white),
-                SizedBox(width: 15),
-                Text(
-                  "Getting current location...",
-                  style: TextStyle(color: Colors.white),
-                ),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.location_on, color: Colors.red),
-                    const SizedBox(width: 8),
-                    const Text(
-                      "Current Location",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const Spacer(),
-                    const Icon(
-                      Icons.verified,
-                      color: Colors.greenAccent,
-                      size: 16,
-                    ),
-                    const SizedBox(width: 4),
-                    const Text(
-                      "GPS Verified",
-                      style: TextStyle(color: Colors.greenAccent, fontSize: 12),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (loadingAddress)
-                  const Text(
-                    "Finding address...",
-                    style: TextStyle(color: Colors.white54),
-                  )
-                else
-                  Text(
-                    currentAddress ?? "Address not available",
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        "Lat: ${currentPosition!.latitude.toStringAsFixed(4)}",
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        "Lng: ${currentPosition!.longitude.toStringAsFixed(4)}",
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _accuracyBadge(),
-              ],
-            ),
-    );
-  }
-
-  Widget _buildPhotoCard() {
-    if (image != null) {
-      return Column(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: Image.file(
-              image!,
-              height: 220,
-              width: double.infinity,
-              fit: BoxFit.cover,
-            ),
-          ),
-          const SizedBox(height: 12),
-          PhotoCheckIndicator(
-            checking: _photoChecking,
-            verdict: _photoChecking
-                ? null
-                : AiveService.photoVerdict(selectedCategory, _photoAnalysis),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Colors.white38),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  onPressed: pickCamera,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text("Retake"),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.redAccent,
-                    side: const BorderSide(color: Colors.redAccent),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  onPressed: removeImage,
-                  icon: const Icon(Icons.delete_outline),
-                  label: const Text("Remove"),
-                ),
-              ),
-            ],
-          ),
-        ],
-      );
-    }
-
-    return GestureDetector(
-      onTap: pickCamera,
-      child: Container(
-        height: 220,
-        width: double.infinity,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: .08),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white24),
-        ),
-        child: const Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.camera_alt, color: Colors.white70, size: 50),
-            SizedBox(height: 12),
-            Text(
-              "Tap to Capture",
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            SizedBox(height: 6),
-            Text(
-              "PNG • JPG • JPEG",
-              style: TextStyle(color: Colors.white54, fontSize: 12),
-            ),
-            Text(
-              "Max 5 MB",
-              style: TextStyle(color: Colors.white38, fontSize: 11),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSafetyNotice() {
+  Widget _notice() {
     final st = _standing;
-    final restricted = st?.isRestricted == true;
-    final warnings = st?.count ?? 0;
-    final color = restricted ? Colors.redAccent : Colors.orangeAccent;
-
-    String text;
-    if (restricted) {
-      final u = st!.restrictedUntil!;
-      text =
-          "Reporting restricted until ${u.day}/${u.month}/${u.year} - "
-          "$warnings false-report warnings in the last 30 days. "
-          "Tap to see the evidence.";
-    } else if (warnings > 0) {
-      text =
-          "You have $warnings/${ReportStrikeService.restrictAt} "
-          "false-report warnings (last 30 days). At "
-          "${ReportStrikeService.restrictAt} reporting is blocked for 7 days. "
-          "Tap to see details.";
-    } else {
-      text =
-          "Submitting false information may result in account "
-          "restrictions. Only report genuine incidents.";
-    }
-
-    return GestureDetector(
-      onTap: warnings > 0 ? _showStrikeDetails : null,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withValues(alpha: 0.4)),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              restricted ? Icons.block : Icons.warning_amber_rounded,
-              color: color,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(text, style: TextStyle(color: color, fontSize: 12.5)),
-            ),
-            if (warnings > 0) Icon(Icons.chevron_right, color: color),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Lists every strike with its proof (report ID, reason, AI evidence,
-  /// photo) so the user can see exactly why they were warned / restricted.
-  void _showStrikeDetails() {
-    final st = _standing;
-    if (st == null) return;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xff0E2A6B),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.6,
-        maxChildSize: 0.9,
-        builder: (_, controller) => ListView(
-          controller: controller,
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text(
-              st.isRestricted
-                  ? "Reporting restricted until "
-                        "${st.restrictedUntil!.day}/${st.restrictedUntil!.month}/${st.restrictedUntil!.year}"
-                  : "False-report warnings: ${st.count}/${ReportStrikeService.restrictAt}",
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              "Warnings are given only for clear evidence of a fake report: "
-              "a photo of a screen, fake GPS, duplicate or spam reports. "
-              "Warnings older than 30 days are removed automatically.",
-              style: TextStyle(color: Colors.white70, fontSize: 12),
-            ),
-            const SizedBox(height: 12),
-            for (final s in st.strikes)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.white12),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (s.imageUrl.isNotEmpty)
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Image.network(
-                          s.imageUrl,
-                          width: 64,
-                          height: 64,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
-                              const SizedBox(width: 64, height: 64),
-                        ),
-                      ),
-                    if (s.imageUrl.isNotEmpty) const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            "#${s.reportId} · ${s.category}",
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Text(
-                            "${s.at.day}/${s.at.month}/${s.at.year} "
-                            "${s.at.hour.toString().padLeft(2, '0')}:"
-                            "${s.at.minute.toString().padLeft(2, '0')}",
-                            style: const TextStyle(
-                              color: Colors.white54,
-                              fontSize: 11,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            StrikeReason.label(s.reason),
-                            style: const TextStyle(
-                              color: Colors.redAccent,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 12.5,
-                            ),
-                          ),
-                          for (final e in s.evidence)
-                            Text(
-                              "• $e",
-                              style: const TextStyle(
-                                color: Colors.white60,
-                                fontSize: 11,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSubmitButton() {
-    if (loading) return _buildSubmitProgress();
-    return SizedBox(
-      width: double.infinity,
-      height: 60,
-      child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xff66BB6A),
-          foregroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        onPressed: _standing?.isRestricted == true ? null : submitReport,
-        child: Text(
-          _standing?.isRestricted == true
-              ? "Reporting restricted"
-              : "🚨 Submit Incident Report",
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-        ),
-      ),
-    );
-  }
-
-  /// Shown while the report is being submitted: real step, progress bar
-  /// and a checklist of the 4 steps.
-  Widget _buildSubmitProgress() {
-    final step = _loadingMessageIndex.clamp(0, _loadingMessages.length - 1);
-    final total = _loadingMessages.length;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xff66BB6A)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            "Submitting report · step ${step + 1} of $total",
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-            ),
-          ),
-          const SizedBox(height: 10),
-          TweenAnimationBuilder<double>(
-            tween: Tween(end: (step + 0.5) / total),
-            duration: const Duration(milliseconds: 600),
-            curve: Curves.easeOut,
-            builder: (_, v, __) => ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: LinearProgressIndicator(
-                value: v,
-                minHeight: 10,
-                backgroundColor: Colors.white12,
-                valueColor: const AlwaysStoppedAnimation(Color(0xff66BB6A)),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (int i = 0; i < total; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: i < step
-                        ? const Icon(
-                            Icons.check_circle,
-                            color: Color(0xff66BB6A),
-                            size: 20,
-                          )
-                        : i == step
-                        ? const Padding(
-                            padding: EdgeInsets.all(2),
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.5,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(
-                            Icons.radio_button_unchecked,
-                            color: Colors.white38,
-                            size: 20,
-                          ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    _loadingMessages[i],
-                    style: TextStyle(
-                      color: i <= step ? Colors.white : Colors.white54,
-                      fontWeight: i == step
-                          ? FontWeight.bold
-                          : FontWeight.normal,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTips() {
-    const tips = [
-      "Stay Safe",
-      "Don't block traffic",
-      "Capture clear image",
-      "Avoid duplicate reports",
-    ];
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
+    final count = st?.count ?? 0;
+    final color = _restricted ? _red : _amber;
+    final until = st?.restrictedUntil;
+    final message = _restricted && until != null
+        ? 'Reporting restricted until ${until.day}/${until.month}/${until.year}. Tap to review the evidence.'
+        : count > 0
+        ? '$count/${ReportStrikeService.restrictAt} false-report warnings in the last 30 days. Tap for details.'
+        : 'Only report genuine incidents. False reports may lead to account restrictions. Never put yourself in danger to capture evidence.';
+    return Material(
+      color: color.withValues(alpha: .07),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: color.withValues(alpha: .18)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            "Tips",
-            style: TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-            ),
-          ),
-          const SizedBox(height: 10),
-          ...tips.map(
-            (tip) => Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.check_circle,
-                    color: Colors.greenAccent,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(tip, style: const TextStyle(color: Colors.white70)),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ===============================
-  // BUILD
-  // ===============================
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xff071B52),
-      body: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: count > 0 && !loading ? _showStrikeDetails : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildHeroHeader(),
-              _buildProgressSection(),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
+              Icon(
+                _restricted ? Icons.block : Icons.info_outline,
+                color: color,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _sectionTitle("Incident Category"),
-                    _buildCategoryCards(),
-                    const SizedBox(height: 25),
-                    _buildDescriptionCard(),
-                    const SizedBox(height: 25),
-                    _sectionTitle("Current Location"),
-                    _buildLocationCard(),
-                    const SizedBox(height: 25),
-                    _sectionTitle("Incident Photo"),
-                    _buildPhotoCard(),
-                    const SizedBox(height: 25),
-                    _buildSafetyNotice(),
-                    const SizedBox(height: 20),
-                    _buildSubmitButton(),
-                    const SizedBox(height: 25),
-                    _buildTips(),
-                    const SizedBox(height: 40),
+                    Text(
+                      _restricted
+                          ? 'Reporting restricted'
+                          : count > 0
+                          ? 'Account warning'
+                          : 'Report responsibly',
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      message,
+                      style: TextStyle(color: color, fontSize: 12, height: 1.4),
+                    ),
                   ],
                 ),
               ),
+              if (count > 0) Icon(Icons.chevron_right, color: color),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _submitBar() => SafeArea(
+    top: false,
+    minimum: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (loading) ...[
+          Row(
+            children: [
+              SizedBox(
+                width: 19,
+                height: 19,
+                child: CircularProgressIndicator(strokeWidth: 2, color: _blue),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _loadingMessages[_loadingMessageIndex],
+                  style: TextStyle(
+                    color: _navy,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              Text(
+                '${_loadingMessageIndex + 1}/${_loadingMessages.length}',
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: _loadingMessageIndex / _loadingMessages.length,
+              minHeight: 5,
+              color: _blue,
+              backgroundColor: _border,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            'Keep the app open while your report is submitted.',
+            style: TextStyle(color: _muted, fontSize: 11),
+          ),
+        ] else ...[
+          SizedBox(
+            height: 52,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _actionBlue,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
+              ),
+              onPressed: _canSubmit ? submitReport : null,
+              icon: const Icon(Icons.send_rounded, size: 19),
+              label: Text(
+                _restricted
+                    ? 'Reporting restricted'
+                    : _photoChecking
+                    ? 'Checking photo…'
+                    : 'Submit incident report',
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            _readinessMessage,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: _canSubmit ? _green : _muted, fontSize: 11),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Theme(
+      data: _reportTheme,
+      child: PopScope(
+        canPop: !loading,
+        child: Scaffold(
+          backgroundColor: _surface,
+          appBar: AppBar(
+            elevation: 0,
+            backgroundColor: _cardColor,
+            surfaceTintColor: Colors.transparent,
+            foregroundColor: _navy,
+            systemOverlayStyle: _darkReport
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Report incident',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: _navy,
+                  ),
+                ),
+                Text(
+                  'Community safety',
+                  style: TextStyle(color: _muted, fontSize: 11),
+                ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: _darkReport ? 'Light mode' : 'Dark mode',
+                onPressed: loading ? null : _toggleReportTheme,
+                icon: Icon(
+                  _darkReport
+                      ? Icons.light_mode_outlined
+                      : Icons.dark_mode_outlined,
+                ),
+              ),
+              IconButton(
+                tooltip: 'My reports',
+                onPressed: loading
+                    ? null
+                    : () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              MyReportsScreen(initialDark: _darkReport),
+                        ),
+                      ),
+                icon: const Icon(Icons.history),
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            bottom: false,
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _hero(),
+                        const SizedBox(height: 14),
+                        _section(
+                          1,
+                          'Incident category',
+                          'Select the type of incident you observed.',
+                          _categoryCards(),
+                        ),
+                        const SizedBox(height: 12),
+                        _section(
+                          2,
+                          'Incident details',
+                          'Describe the incident accurately.',
+                          _description(),
+                        ),
+                        const SizedBox(height: 12),
+                        _section(
+                          3,
+                          'Current location',
+                          'A live GPS fix helps verify your report.',
+                          _location(),
+                        ),
+                        const SizedBox(height: 12),
+                        _section(
+                          4,
+                          'Photo evidence',
+                          'A live camera photo is required for AI verification.',
+                          _photo(),
+                        ),
+                        const SizedBox(height: 12),
+                        _notice(),
+                        if (_submissionError != null) ...[
+                          const SizedBox(height: 12),
+                          _panel(
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(Icons.error_outline, color: _red),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _submissionError!,
+                                    style: TextStyle(color: _red, fontSize: 13),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          bottomNavigationBar: keyboardOpen && !loading
+              ? null
+              : Material(color: _cardColor, elevation: 2, child: _submitBar()),
         ),
       ),
     );
