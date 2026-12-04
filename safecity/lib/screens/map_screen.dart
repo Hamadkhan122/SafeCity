@@ -3166,6 +3166,9 @@ class _MapScreenState extends State<MapScreen> {
         onSelect: _onLegendSelect,
         selected: _highlight,
         counts: _legendCounts,
+        darkMode: _darkMap,
+        placesReady: placesLoaded,
+        reportsReady: _reportsReady,
       ),
       appBar: AppBar(
         backgroundColor: Colors.white,
