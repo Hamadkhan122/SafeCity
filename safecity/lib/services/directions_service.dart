@@ -44,7 +44,8 @@ class DirectionsService {
   }) async {
     if (!_legacyBlocked) {
       try {
-        final url = "https://maps.googleapis.com/maps/api/directions/json"
+        final url =
+            "https://maps.googleapis.com/maps/api/directions/json"
             "?origin=$originLat,$originLng"
             "&destination=$destLat,$destLng"
             "&mode=driving"
@@ -59,13 +60,21 @@ class DirectionsService {
             // Google gave only one route -> build alternatives with OSRM.
             if (alternatives && (json["routes"] as List).length < 2) {
               final o = await _osrm(
-                  originLat, originLng, destLat, destLng, true, avoid);
+                originLat,
+                originLng,
+                destLat,
+                destLng,
+                true,
+                avoid,
+              );
               if (o != null && (o["routes"] as List).length > 1) return o;
             }
             return json;
           }
-          debugPrint("getDirections Google status: ${json["status"]} "
-              "${json["error_message"] ?? ""}");
+          debugPrint(
+            "getDirections Google status: ${json["status"]} "
+            "${json["error_message"] ?? ""}",
+          );
           if (json["status"] == "REQUEST_DENIED" ||
               json["status"] == "OVER_QUERY_LIMIT") {
             _legacyBlocked = true;
@@ -77,19 +86,40 @@ class DirectionsService {
     }
 
     if (!_routesBlocked) {
-      final r = await _routesApi(originLat, originLng, destLat, destLng, alternatives);
+      final r = await _routesApi(
+        originLat,
+        originLng,
+        destLat,
+        destLng,
+        alternatives,
+      );
       if (r != null && (!alternatives || (r["routes"] as List).length > 1)) {
         return r;
       }
       if (r != null) {
         final o = await _osrm(
-            originLat, originLng, destLat, destLng, true, avoid);
+          originLat,
+          originLng,
+          destLat,
+          destLng,
+          true,
+          avoid,
+        );
         return (o != null && (o["routes"] as List).length > 1) ? o : r;
       }
     }
 
     return _osrm(originLat, originLng, destLat, destLng, alternatives, avoid);
   }
+
+  /// Explicit second search if the normal providers' routes still cross a hazard.
+  Future<Map<String, dynamic>?> getHazardDetours({
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
+    required List<List<double>> avoid,
+  }) => _osrm(originLat, originLng, destLat, destLng, true, avoid, true);
 
   static String _km(int m) =>
       m < 1000 ? "$m m" : "${(m / 1000).toStringAsFixed(1)} km";
@@ -101,17 +131,22 @@ class DirectionsService {
   }
 
   static Map<String, dynamic> _route(String polyline, int meters, int secs) => {
-        "overview_polyline": {"points": polyline},
-        "legs": [
-          {
-            "distance": {"text": _km(meters), "value": meters},
-            "duration": {"text": _mins(secs), "value": secs},
-          }
-        ],
-      };
+    "overview_polyline": {"points": polyline},
+    "legs": [
+      {
+        "distance": {"text": _km(meters), "value": meters},
+        "duration": {"text": _mins(secs), "value": secs},
+      },
+    ],
+  };
 
-  Future<Map<String, dynamic>?> _routesApi(double oLat, double oLng,
-      double dLat, double dLng, bool alternatives) async {
+  Future<Map<String, dynamic>?> _routesApi(
+    double oLat,
+    double oLng,
+    double dLat,
+    double dLng,
+    bool alternatives,
+  ) async {
     try {
       final r = await http.post(
         Uri.parse("https://routes.googleapis.com/directions/v2:computeRoutes"),
@@ -124,13 +159,13 @@ class DirectionsService {
         body: jsonEncode({
           "origin": {
             "location": {
-              "latLng": {"latitude": oLat, "longitude": oLng}
-            }
+              "latLng": {"latitude": oLat, "longitude": oLng},
+            },
           },
           "destination": {
             "location": {
-              "latLng": {"latitude": dLat, "longitude": dLng}
-            }
+              "latLng": {"latitude": dLat, "longitude": dLng},
+            },
           },
           "travelMode": "DRIVE",
           "computeAlternativeRoutes": alternatives,
@@ -146,10 +181,14 @@ class DirectionsService {
       final routes = <Map<String, dynamic>>[];
       for (final x in (jsonDecode(r.body)["routes"] as List?) ?? []) {
         final meters = (x["distanceMeters"] as num?)?.toInt() ?? 0;
-        final secs = int.tryParse(
-                (x["duration"] ?? "0s").toString().replaceAll("s", "")) ??
+        final secs =
+            int.tryParse(
+              (x["duration"] ?? "0s").toString().replaceAll("s", ""),
+            ) ??
             0;
-        routes.add(_route(x["polyline"]?["encodedPolyline"] ?? "", meters, secs));
+        routes.add(
+          _route(x["polyline"]?["encodedPolyline"] ?? "", meters, secs),
+        );
       }
       return routes.isEmpty ? null : {"status": "OK", "routes": routes};
     } catch (e) {
@@ -163,13 +202,19 @@ class DirectionsService {
   /// FREE: public OSRM server (OpenStreetMap roads). Its "polyline" geometry
   /// uses the same encoding as Google, so decodePolyline works unchanged.
   /// Alternatives are generated as described in the class comment.
-  Future<Map<String, dynamic>?> _osrm(double oLat, double oLng, double dLat,
-      double dLng, bool alternatives,
-      [List<List<double>> avoid = const []]) async {
+  Future<Map<String, dynamic>?> _osrm(
+    double oLat,
+    double oLng,
+    double dLat,
+    double dLng,
+    bool alternatives, [
+    List<List<double>> avoid = const [],
+    bool forceWaypointSearch = false,
+  ]) async {
     final first = await _osrmCall([
       [oLat, oLng],
-      [dLat, dLng]
-    ], alternatives);
+      [dLat, dLng],
+    ], alternatives && !forceWaypointSearch);
     if (first.isEmpty) return null;
     if (!alternatives) return {"status": "OK", "routes": first};
 
@@ -181,7 +226,7 @@ class DirectionsService {
     final samples = _sample(basePts, 100);
     final kept = <Map<String, dynamic>>[...first];
     final keptPts = <List<List<double>>>[
-      for (final r in first) _decode(_poly(r))
+      for (final r in first) _decode(_poly(r)),
     ];
 
     // ---- candidate waypoints ----
@@ -207,8 +252,10 @@ class DirectionsService {
     final off = (baseMeters * 0.18).clamp(350.0, 1500.0);
     if (baseMeters > 400 && samples.length > 4) {
       for (final f in [0.33, 0.5, 0.66]) {
-        final i =
-            (samples.length * f).floor().clamp(0, samples.length - 1).toInt();
+        final i = (samples.length * f)
+            .floor()
+            .clamp(0, samples.length - 1)
+            .toInt();
         final dir = _direction(samples, i);
         waypoints.add(_offset(samples[i], dir, off));
         waypoints.add(_offset(samples[i], dir, -off));
@@ -220,14 +267,25 @@ class DirectionsService {
       if (kept.length >= maxRoutes) break;
       final batch = waypoints.skip(start).take(4).toList();
       final results = await Future.wait(
-          batch.map((w) => _viaClean(oLat, oLng, w, dLat, dLng)));
+        batch.map((w) => _viaClean(oLat, oLng, w, dLat, dLng)),
+      );
       for (final r in results) {
         if (r == null || kept.length >= maxRoutes) continue;
         final secs = _secs(r);
         final limit = math.max(baseSecs * 1.6, baseSecs + 600.0);
         if (secs > limit) continue; // detour too long
         final pts = _decode(_poly(r));
-        if (keptPts.any((k) => _overlap(pts, k) > 0.8)) continue; // same road
+        // A short diversion around an incident may share >80% of the road.
+        bool avoids(List<List<double>> path) => avoid.every(
+          (h) => _sample(path, 30).every((p) => _dist(p, h) > 95),
+        );
+        if (keptPts.any(
+          (k) =>
+              _overlap(pts, k) > 0.8 &&
+              !(avoid.isNotEmpty && avoids(pts) && !avoids(k)),
+        )) {
+          continue;
+        }
         kept.add(r);
         keptPts.add(pts);
       }
@@ -241,13 +299,18 @@ class DirectionsService {
   /// Route origin -> waypoint -> destination without an "out-and-back"
   /// detour near the waypoint (re-routes through the detour start, max 2x).
   Future<Map<String, dynamic>?> _viaClean(
-      double oLat, double oLng, List<double> w, double dLat, double dLng) async {
+    double oLat,
+    double oLng,
+    List<double> w,
+    double dLat,
+    double dLng,
+  ) async {
     var wp = w;
     for (int k = 0; k < 3; k++) {
       final r = await _osrmCall([
         [oLat, oLng],
         wp,
-        [dLat, dLng]
+        [dLat, dLng],
       ], false);
       if (r.isEmpty) return null;
       final spur = _outAndBack(_decode(_poly(r.first)), wp);
@@ -269,7 +332,8 @@ class DirectionsService {
     const rr = 6371000.0;
     final dLat = (b[0] - a[0]) * math.pi / 180;
     final dLng = (b[1] - a[1]) * math.pi / 180;
-    final h = math.sin(dLat / 2) * math.sin(dLat / 2) +
+    final h =
+        math.sin(dLat / 2) * math.sin(dLat / 2) +
         math.cos(a[0] * math.pi / 180) *
             math.cos(b[0] * math.pi / 180) *
             math.sin(dLng / 2) *
@@ -316,7 +380,7 @@ class DirectionsService {
         final f = pos / seg;
         out.add([
           g[i - 1][0] + (g[i][0] - g[i - 1][0]) * f,
-          g[i - 1][1] + (g[i][1] - g[i - 1][1]) * f
+          g[i - 1][1] + (g[i][1] - g[i - 1][1]) * f,
         ]);
         pos += step;
       }
@@ -375,14 +439,19 @@ class DirectionsService {
   }
 
   Future<List<Map<String, dynamic>>> _osrmCall(
-      List<List<double>> points, bool alternatives) async {
+    List<List<double>> points,
+    bool alternatives,
+  ) async {
     try {
       final coords = points.map((p) => "${p[1]},${p[0]}").join(";");
-      final url = "https://router.project-osrm.org/route/v1/driving/$coords"
+      final url =
+          "https://router.project-osrm.org/route/v1/driving/$coords"
           "?overview=full&geometries=polyline"
           "${alternatives ? "&alternatives=3" : ""}";
-      final r = await http.get(Uri.parse(url),
-          headers: {"User-Agent": "SafeCity-FYP/1.0 (Flutter app)"});
+      final r = await http.get(
+        Uri.parse(url),
+        headers: {"User-Agent": "SafeCity-FYP/1.0 (Flutter app)"},
+      );
       if (r.statusCode != 200) {
         debugPrint("OSRM ${r.statusCode}: ${r.body}");
         return [];
@@ -391,11 +460,13 @@ class DirectionsService {
       if (data["code"] != "Ok") return [];
       final out = <Map<String, dynamic>>[];
       for (final x in (data["routes"] as List?) ?? []) {
-        out.add(_route(
-          (x["geometry"] ?? "").toString(),
-          (x["distance"] as num?)?.round() ?? 0,
-          (x["duration"] as num?)?.round() ?? 0,
-        ));
+        out.add(
+          _route(
+            (x["geometry"] ?? "").toString(),
+            (x["distance"] as num?)?.round() ?? 0,
+            (x["duration"] as num?)?.round() ?? 0,
+          ),
+        );
       }
       return out;
     } catch (e) {

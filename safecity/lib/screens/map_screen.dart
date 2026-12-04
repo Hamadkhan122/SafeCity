@@ -171,10 +171,18 @@ class _MapScreenState extends State<MapScreen> {
   List<IncidentModel> _rawIncidents = [];
   Map<String, IncidentVotes> _votes = {};
   Set<String> _clearedIds = {}; // cleared by people's answers
-  StreamSubscription<Map<String, IncidentVotes>>? _votesSub;
+  StreamSubscription<Map<String, IncidentVotes>?>? _votesSub;
   RouteHazard? _hazard;
   final Set<String> _ignoredHazards = {};
   bool _rerouting = false;
+  bool _findingAlternative = false;
+  _RouteOption? _proposedRoute;
+  Position? _proposalOrigin;
+  DateTime? _proposalAt;
+  String? _proposalHazardId;
+  String? _proposalMessage;
+  int _proposalGeneration = 0;
+  final List<IncidentModel> _localTestIncidents = [];
   DateTime _lastGuardCheck = DateTime(2000);
   DateTime _lastAutoReroute = DateTime(2000);
   bool testMode = false;
@@ -382,12 +390,14 @@ class _MapScreenState extends State<MapScreen> {
           (snapshot) {
             if (!mounted) return;
 
-            _reportsReady = !snapshot.metadata.isFromCache;
+            _reportsReady =
+                !snapshot.metadata.isFromCache &&
+                !snapshot.metadata.hasPendingWrites;
 
             final docs = snapshot.docs.where((doc) {
               final data = doc.data();
 
-              if (!_allowRouteTests && data['isTest'] == true) {
+              if (data['isTest'] == true) {
                 return false;
               }
 
@@ -433,18 +443,19 @@ class _MapScreenState extends State<MapScreen> {
 
             setState(() {
               _reportsReady = false;
+              _resetProposal();
               areaSafety = null;
             });
             _rescoreRoutes();
           },
         );
 
-    _votesSub = IncidentStatusService.watchVotes().listen(
+    _votesSub = IncidentStatusService.watchConfirmedVotes().listen(
       (votes) {
         if (!mounted) return;
 
-        _votes = votes;
-        _clearanceAvailable = true;
+        _votes = votes ?? {};
+        _clearanceAvailable = votes != null;
 
         _applyIncidentStatus();
       },
@@ -463,9 +474,10 @@ class _MapScreenState extends State<MapScreen> {
 
   /// Raw reports + answers -> incidents with active / cleared status.
   void _applyIncidentStatus() {
-    incidents = _clearanceAvailable
-        ? IncidentStatusService.applyStatus(_rawIncidents, _votes)
-        : List<IncidentModel>.of(_rawIncidents);
+    incidents = IncidentStatusService.applyStatus([
+      ..._rawIncidents,
+      ..._localTestIncidents,
+    ], _votes);
     _clearedIds = {
       for (final i in _rawIncidents)
         if (_clearanceAvailable &&
@@ -663,6 +675,20 @@ class _MapScreenState extends State<MapScreen> {
     final combined = <Marker>{};
     combined.addAll(incidentMarkers);
     combined.addAll(placeMarkers);
+    if (_allowRouteTests) {
+      for (final i in _localTestIncidents) {
+        combined.add(
+          Marker(
+            markerId: MarkerId(i.id),
+            position: LatLng(i.latitude, i.longitude),
+            icon: BitmapDescriptor.defaultMarkerWithHue(
+              BitmapDescriptor.hueOrange,
+            ),
+            infoWindow: InfoWindow(title: 'TEST ${i.category} (local only)'),
+          ),
+        );
+      }
+    }
     if (meMarker != null) combined.add(meMarker!);
     if (searchedMarker != null) combined.add(searchedMarker!);
     if (focusedMarker != null) combined.add(focusedMarker!);
@@ -1261,34 +1287,7 @@ class _MapScreenState extends State<MapScreen> {
         return false;
       }
 
-      // ---- Build + score every alternative route ----
-      final options = <_RouteOption>[];
-      final polylinePoints = PolylinePoints();
-
-      for (final route in response["routes"]) {
-        final leg = route["legs"][0];
-        final decoded = polylinePoints.decodePolyline(
-          route["overview_polyline"]["points"],
-        );
-        final pts = decoded
-            .map((p) => LatLng(p.latitude, p.longitude))
-            .toList();
-        if (pts.length < 2) continue;
-
-        options.add(
-          _RouteOption(
-            points: pts,
-            distanceText: leg["distance"]["text"],
-            durationText: leg["duration"]["text"],
-            durationSeconds: (leg["duration"]["value"] as num?)?.toInt() ?? 0,
-            summary: (route["summary"] ?? "").toString(),
-            safety: SafetyScoreService.scoreRoute(
-              points: pts.map((p) => [p.latitude, p.longitude]).toList(),
-              incidents: incidents,
-            ),
-          ),
-        );
-      }
+      final options = _decodeRouteOptions(response);
 
       if (options.isEmpty) {
         _mapSnack("No route returned for this destination.");
@@ -1355,6 +1354,50 @@ class _MapScreenState extends State<MapScreen> {
         setState(() => _routeLoading = false);
       }
     }
+  }
+
+  List<_RouteOption> _decodeRouteOptions(Map<String, dynamic> response) {
+    final options = <_RouteOption>[];
+    final raw = response['routes'];
+    if (raw is! List) return options;
+    for (final route in raw) {
+      try {
+        final leg = route['legs'][0];
+        final decoded = PolylinePoints().decodePolyline(
+          route['overview_polyline']['points'],
+        );
+        final pts = decoded
+            .map((p) => LatLng(p.latitude, p.longitude))
+            .toList();
+        final seconds = (leg['duration']['value'] as num).toInt();
+        if (pts.length < 2 || seconds <= 0) continue;
+        if (pts.any(
+          (p) =>
+              !p.latitude.isFinite ||
+              !p.longitude.isFinite ||
+              p.latitude.abs() > 90 ||
+              p.longitude.abs() > 180,
+        )) {
+          continue;
+        }
+        options.add(
+          _RouteOption(
+            points: pts,
+            distanceText: leg['distance']['text'].toString(),
+            durationText: leg['duration']['text'].toString(),
+            durationSeconds: seconds,
+            summary: (route['summary'] ?? '').toString(),
+            safety: SafetyScoreService.scoreRoute(
+              points: pts.map((p) => [p.latitude, p.longitude]).toList(),
+              incidents: incidents,
+            ),
+          ),
+        );
+      } catch (_) {
+        // Ignore malformed provider alternatives, keep valid routes.
+      }
+    }
+    return options;
   }
 
   void _mapSnack(String msg) {
@@ -1593,6 +1636,30 @@ class _MapScreenState extends State<MapScreen> {
         best = i;
       }
     }
+    // First prefer an incident-free corridor when the fastest route passes
+    // a known active hazard and a reasonable alternative is available.
+    final active = _activeIncidents;
+    if (!RouteGuard.avoidsAll(_routePts(fastest), active)) {
+      final alternatives = <int>[
+        for (int i = 0; i < routeOptions.length; i++)
+          if (_detourOk(i, fastest) &&
+              RouteGuard.avoidsAll(_routePts(i), active))
+            i,
+      ];
+      if (alternatives.isNotEmpty) {
+        alternatives.sort((a, b) {
+          final score = routeOptions[b].safety.score.compareTo(
+            routeOptions[a].safety.score,
+          );
+          return score != 0
+              ? score
+              : routeOptions[a].durationSeconds.compareTo(
+                  routeOptions[b].durationSeconds,
+                );
+        });
+        return alternatives.first;
+      }
+    }
     final gain =
         routeOptions[best].safety.score - routeOptions[fastest].safety.score;
     return gain >= significantSafetyGain ? best : fastest;
@@ -1617,7 +1684,15 @@ class _MapScreenState extends State<MapScreen> {
     if (_reportsReady &&
         !isNavigating &&
         candidate != selectedRouteIndex &&
-        gain >= significantSafetyGain) {
+        (gain >= significantSafetyGain ||
+            (!RouteGuard.avoidsAll(
+                  _routePts(selectedRouteIndex),
+                  _activeIncidents,
+                ) &&
+                RouteGuard.avoidsAll(
+                  _routePts(candidate),
+                  _activeIncidents,
+                )))) {
       selectedRouteIndex = candidate;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1682,7 +1757,10 @@ class _MapScreenState extends State<MapScreen> {
   // In-app navigation (Start / Cancel) — replaces external Google Maps launch
   // ===============================
   void startNavigation({bool simulate = false}) {
-    if (destinationLatLng == null || routeOptions.isEmpty || _routeLoading) {
+    if (isNavigating ||
+        destinationLatLng == null ||
+        routeOptions.isEmpty ||
+        _routeLoading) {
       return;
     }
     if (!simulate &&
@@ -1694,6 +1772,8 @@ class _MapScreenState extends State<MapScreen> {
       return;
     }
     _navigationGeneration++;
+    _resetProposal();
+    _lastAutoReroute = DateTime(2000);
     _ignoredHazards.clear();
     _hazard = null;
 
@@ -1711,6 +1791,7 @@ class _MapScreenState extends State<MapScreen> {
       _startSimulation();
       return;
     }
+    _checkRouteHazard(force: true);
     _navigationSub =
         Geolocator.getPositionStream(
           locationSettings: const LocationSettings(
@@ -1721,7 +1802,10 @@ class _MapScreenState extends State<MapScreen> {
           _onNavPosition,
           onError: (Object error) {
             if (mounted && isNavigating) {
-              setState(() => _locationFresh = false);
+              setState(() {
+                _locationFresh = false;
+                _resetProposal();
+              });
               _mapSnack("GPS updates unavailable. Check location settings.");
             }
           },
@@ -1732,7 +1816,11 @@ class _MapScreenState extends State<MapScreen> {
   void _onNavPosition(Position position) {
     if (!mounted || !isNavigating) return;
     currentPosition = position;
-    _locationFresh = !_simulating;
+    _locationFresh =
+        !_simulating &&
+        position.accuracy <= 100 &&
+        DateTime.now().difference(position.timestamp).abs() <=
+            const Duration(seconds: 60);
 
     meMarker = Marker(
       markerId: const MarkerId("me"),
@@ -1760,31 +1848,267 @@ class _MapScreenState extends State<MapScreen> {
       .where(
         (i) =>
             !i.resolved &&
+            i.createdAt != null &&
+            !i.createdAt!.isAfter(
+              DateTime.now().add(const Duration(minutes: 1)),
+            ) &&
+            IncidentStatusService.isActive(i, _votes[i.id]) &&
             SafetyScoreService.isPublicStatus(i.status) &&
             SafetyScoreService.isSupportedCategory(i.category),
       )
       .toList();
 
-  /// Nearest ACTIVE incident on the part of the route still ahead.
+  bool get _navigationFixUsable {
+    final p = currentPosition;
+    return p != null &&
+        (_simulating ||
+            (_locationFresh &&
+                p.accuracy <= 100 &&
+                DateTime.now().difference(p.timestamp).abs() <=
+                    const Duration(seconds: 60)));
+  }
+
+  List<double> _positionPoint(Position p) => [p.latitude, p.longitude];
+  List<List<double>> _optionPoints(_RouteOption r) =>
+      r.points.map((p) => [p.latitude, p.longitude]).toList();
+
+  void _resetProposal() {
+    _proposalGeneration++;
+    _findingAlternative = false;
+    _proposedRoute = null;
+    _proposalOrigin = null;
+    _proposalAt = null;
+    _proposalHazardId = null;
+    _proposalMessage = null;
+  }
+
+  bool get _proposalUsable {
+    final r = _proposedRoute, origin = _proposalOrigin, at = _proposalAt;
+    final p = currentPosition;
+    if (r == null ||
+        origin == null ||
+        at == null ||
+        p == null ||
+        !_reportsReady ||
+        !_navigationFixUsable ||
+        _hazard?.incident.id != _proposalHazardId) {
+      return false;
+    }
+    if (DateTime.now().difference(at) > const Duration(seconds: 60) ||
+        RouteGuard.dist(_positionPoint(origin), _positionPoint(p)) > 120) {
+      return false;
+    }
+    final pts = _optionPoints(r);
+    return RouteGuard.distanceToRoute(pts, _positionPoint(p)) <=
+            RouteGuard.corridorMeters &&
+        RouteGuard.avoidsAll(
+          RouteGuard.remainingRoute(pts, _positionPoint(p)),
+          _activeIncidents,
+        );
+  }
+
+  /// Nearest reported active hazard ahead; warn even if only cached evidence exists.
   void _checkRouteHazard({bool force = false}) {
     if (!isNavigating || routeOptions.isEmpty || currentPosition == null) {
-      if (_hazard != null && mounted) setState(() => _hazard = null);
+      if (_hazard != null && mounted) {
+        setState(() {
+          _hazard = null;
+          _resetProposal();
+        });
+      }
       return;
     }
     if (_rerouting) return;
     final now = DateTime.now();
     if (!force && now.difference(_lastGuardCheck).inSeconds < 2) return;
     _lastGuardCheck = now;
-
+    if (!_navigationFixUsable) {
+      if (_proposedRoute != null || _findingAlternative) {
+        setState(_resetProposal);
+      }
+      return;
+    }
     final h = RouteGuard.hazardAhead(
       route: _routePts(selectedRouteIndex),
-      me: [currentPosition!.latitude, currentPosition!.longitude],
+      me: _positionPoint(currentPosition!),
       activeIncidents: _activeIncidents,
       ignoreIds: _ignoredHazards,
     );
-    final isNew = h != null && h.incident.id != _hazard?.incident.id;
-    if (mounted) setState(() => _hazard = h);
-    if (isNew) HapticFeedback.heavyImpact();
+    final changed = h?.incident.id != _hazard?.incident.id;
+    if (mounted) {
+      setState(() {
+        _hazard = h;
+        if (changed) _resetProposal();
+        if (!_reportsReady && _findingAlternative) {
+          _resetProposal();
+        }
+        if (_proposedRoute != null && !_proposalUsable) {
+          _resetProposal();
+          _proposalMessage = 'Conditions changed. Refresh the alternative.';
+        }
+      });
+    }
+    if (h != null && changed) {
+      unawaited(HapticFeedback.heavyImpact());
+    }
+    if (h != null &&
+        _reportsReady &&
+        !_findingAlternative &&
+        _proposalHazardId != h.incident.id &&
+        _proposalMessage == null) {
+      unawaited(_prepareAlternative());
+    }
+  }
+
+  /// Fetch alternatives without replacing the route being navigated.
+  Future<void> _prepareAlternative() async {
+    final h = _hazard, origin = currentPosition, dest = destinationLatLng;
+    if (!mounted ||
+        !isNavigating ||
+        h == null ||
+        origin == null ||
+        dest == null ||
+        !_navigationFixUsable ||
+        !_reportsReady ||
+        _findingAlternative ||
+        _rerouting ||
+        _routeLoading) {
+      return;
+    }
+    final generation = ++_proposalGeneration;
+    final nav = _navigationGeneration;
+    final oldRoute = routeOptions[selectedRouteIndex];
+    final avoid = <List<double>>[
+      [h.incident.latitude, h.incident.longitude],
+      for (final i
+          in _activeIncidents
+              .where(
+                (i) =>
+                    i.id != h.incident.id &&
+                    RouteGuard.passesNear(
+                      RouteGuard.remainingRoute(
+                        _optionPoints(oldRoute),
+                        _positionPoint(origin),
+                      ),
+                      i,
+                    ),
+              )
+              .take(2))
+        [i.latitude, i.longitude],
+    ];
+    setState(() {
+      _findingAlternative = true;
+      _proposalHazardId = h.incident.id;
+      _proposedRoute = null;
+      _proposalMessage = null;
+    });
+    bool stillCurrent() =>
+        mounted &&
+        isNavigating &&
+        generation == _proposalGeneration &&
+        nav == _navigationGeneration &&
+        _hazard?.incident.id == h.incident.id &&
+        routeOptions.isNotEmpty &&
+        identical(routeOptions[selectedRouteIndex], oldRoute);
+    List<_RouteOption> eligible(Map<String, dynamic>? result) {
+      if (result == null) return [];
+      final candidates = _decodeRouteOptions(result).where((r) {
+        final pts = _optionPoints(r);
+        return RouteGuard.distanceToRoute(pts, _positionPoint(origin)) <=
+                RouteGuard.corridorMeters &&
+            RouteGuard.avoidsAll(pts, _activeIncidents);
+      }).toList();
+      candidates.sort((a, b) {
+        final score = b.safety.score.compareTo(a.safety.score);
+        return score != 0
+            ? score
+            : a.durationSeconds.compareTo(b.durationSeconds);
+      });
+      return candidates;
+    }
+
+    try {
+      final result = await directionsService
+          .getDirections(
+            originLat: origin.latitude,
+            originLng: origin.longitude,
+            destLat: dest.latitude,
+            destLng: dest.longitude,
+            alternatives: true,
+            avoid: avoid,
+          )
+          .timeout(const Duration(seconds: 25));
+      if (!stillCurrent()) return;
+      var candidates = eligible(result);
+      if (candidates.isEmpty) {
+        final detours = await directionsService
+            .getHazardDetours(
+              originLat: origin.latitude,
+              originLng: origin.longitude,
+              destLat: dest.latitude,
+              destLng: dest.longitude,
+              avoid: avoid,
+            )
+            .timeout(const Duration(seconds: 25));
+        if (!stillCurrent()) return;
+        candidates = eligible(detours);
+      }
+      if (!stillCurrent()) return;
+      setState(() {
+        if (candidates.isEmpty) {
+          _proposalMessage =
+              'No alternative avoiding known active incidents was found. Current route unchanged.';
+          return;
+        }
+        _proposedRoute = candidates.first;
+        _proposalOrigin = origin;
+        _proposalAt = DateTime.now();
+        if (!_proposalUsable) {
+          _proposedRoute = null;
+          _proposalMessage =
+              'Position or incident data changed. Refresh the alternative.';
+        }
+      });
+    } catch (_) {
+      if (stillCurrent()) {
+        setState(
+          () => _proposalMessage =
+              'Could not check alternatives. Current route unchanged.',
+        );
+      }
+    } finally {
+      if (stillCurrent()) setState(() => _findingAlternative = false);
+    }
+  }
+
+  void _acceptAlternative() {
+    if (!_proposalUsable) {
+      setState(() {
+        _resetProposal();
+      });
+      unawaited(_prepareAlternative());
+      return;
+    }
+    final route = _proposedRoute!;
+    final me = _positionPoint(currentPosition!);
+    final pts = _optionPoints(route);
+    final progress = RouteGuard.project(pts, me);
+    route.safety = SafetyScoreService.scoreRoute(
+      points: RouteGuard.remainingRoute(pts, me),
+      incidents: incidents,
+    );
+    setState(() {
+      routeOptions = [route];
+      selectedRouteIndex = 0;
+      _simMeters = progress?.alongMeters ?? 0;
+      _hazard = null;
+      _resetProposal();
+    });
+    _drawRoutes();
+    _mapSnackFloating(
+      'Alternative route selected. Keep following road signs and current conditions.',
+    );
+    _checkRouteHazard(force: true);
   }
 
   /// Left the route by > 120 m -> new route from here (max every 30 s).
@@ -1792,7 +2116,12 @@ class _MapScreenState extends State<MapScreen> {
     if (!isNavigating || routeOptions.isEmpty || currentPosition == null) {
       return;
     }
-    if (_rerouting || _simulating) return;
+    if (_rerouting ||
+        _simulating ||
+        !_navigationFixUsable ||
+        _findingAlternative) {
+      return;
+    }
     final off = RouteGuard.distanceToRoute(_routePts(selectedRouteIndex), [
       currentPosition!.latitude,
       currentPosition!.longitude,
@@ -1803,23 +2132,26 @@ class _MapScreenState extends State<MapScreen> {
     _rerouteFromHere(reason: "You left the route");
   }
 
-  /// New routes from the CURRENT position. If [avoid] is given, routes that
-  /// pass it are not used (unless no other road exists).
-  Future<void> _rerouteFromHere({IncidentModel? avoid, String? reason}) async {
-    if (destinationLatLng == null || currentPosition == null || _rerouting) {
+  /// Recalculate after leaving the road or on explicit request. Do not use
+  /// this for hazard proposals: those must be accepted separately.
+  Future<void> _rerouteFromHere({String? reason}) async {
+    if (!isNavigating ||
+        destinationLatLng == null ||
+        currentPosition == null ||
+        _rerouting ||
+        _routeLoading ||
+        !_navigationFixUsable) {
       return;
     }
     final generation = _navigationGeneration;
-    setState(() => _rerouting = true);
+    setState(() {
+      _resetProposal();
+      _rerouting = true;
+    });
     try {
       final updated = await getDirections(
         destinationLat: destinationLatLng!.latitude,
         destinationLng: destinationLatLng!.longitude,
-        extraAvoid: avoid == null
-            ? const []
-            : [
-                [avoid.latitude, avoid.longitude],
-              ],
         quiet: true,
       );
       if (!mounted ||
@@ -1829,48 +2161,20 @@ class _MapScreenState extends State<MapScreen> {
           routeOptions.isEmpty) {
         return;
       }
-
-      String msg;
-      if (avoid != null) {
-        final clear = <int>[
-          for (int i = 0; i < routeOptions.length; i++)
-            if (!RouteGuard.passesNear(_routePts(i), avoid)) i,
-        ];
-        if (clear.isNotEmpty) {
-          int best = clear.first;
-          for (final i in clear) {
-            final a = routeOptions[i], b = routeOptions[best];
-            if (a.safety.score > b.safety.score ||
-                (a.safety.score == b.safety.score &&
-                    a.durationSeconds < b.durationSeconds)) {
-              best = i;
-            }
-          }
-          selectedRouteIndex = best;
-          _drawRoutes();
-          final r = routeOptions[best];
-          msg =
-              "Alternative route around the ${avoid.category}: "
-              "safety ${r.safety.score}/100, ${r.durationText}.";
-        } else {
-          _ignoredHazards.add(avoid.id);
-          msg =
-              "No other road avoids the ${avoid.category}. "
-              "Drive carefully or wait until it is cleared.";
-        }
-      } else {
-        final r = routeOptions[selectedRouteIndex];
-        msg =
-            "${reason ?? "Route updated"} - new route: "
-            "safety ${r.safety.score}/100, ${r.durationText}.";
-      }
-      _simMeters = 0; // simulator continues on the new route
-      _mapSnackFloating(msg);
+      final r = routeOptions[selectedRouteIndex];
+      _simMeters =
+          RouteGuard.project(
+            _routePts(selectedRouteIndex),
+            _positionPoint(currentPosition!),
+          )?.alongMeters ??
+          0;
+      _mapSnackFloating(
+        '${reason ?? "Route updated"} — ${r.durationText}. Risk is estimated.',
+      );
     } finally {
       if (mounted && generation == _navigationGeneration) {
         setState(() {
           _rerouting = false;
-          _hazard = null;
         });
         _checkRouteHazard(force: true);
       }
@@ -1881,23 +2185,31 @@ class _MapScreenState extends State<MapScreen> {
     final h = _hazard;
     if (h == null) return;
     _ignoredHazards.add(h.incident.id);
-    setState(() => _hazard = null);
+    setState(() {
+      _hazard = null;
+      _resetProposal();
+    });
   }
 
   /// User picks another route (tap on a grey route or in the Routes list).
   void _selectRoute(int i) {
-    if (i < 0 || i >= routeOptions.length) return;
-    setState(() => selectedRouteIndex = i);
+    if (i < 0 || i >= routeOptions.length || _rerouting) return;
+    setState(() {
+      selectedRouteIndex = i;
+      _resetProposal();
+      _hazard = null;
+    });
     _drawRoutes();
     if (isNavigating) {
       if (_simulating && currentPosition != null) {
         // continue the simulated drive from the nearest point of this route
         final pts = _routePts(i);
-        final idx = RouteGuard.nearestIndex(pts, [
-          currentPosition!.latitude,
-          currentPosition!.longitude,
-        ]);
-        _simMeters = RouteGuard.length(pts.sublist(0, idx + 1));
+        _simMeters =
+            RouteGuard.project(
+              pts,
+              _positionPoint(currentPosition!),
+            )?.alongMeters ??
+            0;
       }
       _mapSnackFloating(
         'Switched to route ${i + 1}: ${_reportsReady ? "estimated safety ${routeOptions[i].safety.score}/100" : "safety unavailable"}, ${routeOptions[i].durationText}',
@@ -2019,6 +2331,10 @@ class _MapScreenState extends State<MapScreen> {
         _stopSimulation();
         return;
       }
+      // Only the demo pauses for a decision; real GPS always continues.
+      if (_hazard != null && (_findingAlternative || _proposedRoute != null)) {
+        return;
+      }
       final pts = _routePts(selectedRouteIndex);
       _simMeters += _simSpeedMps;
       final total = RouteGuard.length(pts);
@@ -2038,7 +2354,7 @@ class _MapScreenState extends State<MapScreen> {
         ),
       );
       if (_simMeters >= total) {
-        _stopSimulation();
+        cancelNavigation();
         _mapSnackFloating("Simulation: destination reached.");
       }
     });
@@ -2050,54 +2366,62 @@ class _MapScreenState extends State<MapScreen> {
     _simTimer = null;
   }
 
-  /// Fake incident [aheadMeters] ahead on the selected route.
+  /// Local-only demo incident; never writes a fake Verified report to Firebase.
   Future<void> _addTestIncidentAhead(double aheadMeters) async {
-    if (routeOptions.isEmpty) {
-      _mapSnack("First draw a route (search a place or tap the map).");
+    if (!_allowRouteTests || routeOptions.isEmpty) {
+      _mapSnack('First draw a route.');
       return;
     }
     final pts = _routePts(selectedRouteIndex);
-    double from = 0;
-    if (currentPosition != null) {
-      final idx = RouteGuard.nearestIndex(pts, [
-        currentPosition!.latitude,
-        currentPosition!.longitude,
-      ]);
-      from = RouteGuard.length(pts.sublist(0, idx + 1));
+    final from = currentPosition == null
+        ? 0.0
+        : RouteGuard.project(
+                pts,
+                _positionPoint(currentPosition!),
+              )?.alongMeters ??
+              0.0;
+    final target = math.min(from + aheadMeters, RouteGuard.length(pts));
+    if (target - from < 30) {
+      _mapSnack('Not enough route remaining for the demo.');
+      return;
     }
-    final p = RouteGuard.pointAlong(pts, from + aheadMeters);
+    final p = RouteGuard.pointAlong(pts, target);
     await _addTestIncidentAt(LatLng(p[0], p[1]));
   }
 
   Future<void> _addTestIncidentAt(LatLng p) async {
-    try {
-      await RouteTestService.createTestIncident(
-        category: _testCategory,
-        lat: p.latitude,
-        lng: p.longitude,
-      );
-      _mapSnackFloating("TEST $_testCategory created. Live map updates now.");
-    } catch (e) {
-      _mapSnack("Could not create test incident: $e");
+    if (!_allowRouteTests) return;
+    if (!_simulating) {
+      _mapSnack('Start simulated driving before adding a local demo incident.');
+      return;
     }
+    final id = 'local-test-${DateTime.now().microsecondsSinceEpoch}';
+    _localTestIncidents.add(
+      IncidentModel(
+        id: id,
+        reportId: id,
+        category: _testCategory,
+        description: 'Local demo only',
+        latitude: p.latitude,
+        longitude: p.longitude,
+        address: 'Test scenario',
+        gpsAccuracy: 5,
+        imageUrl: '',
+        status: 'Verified',
+        createdAt: DateTime.now(),
+        isTest: true,
+      ),
+    );
+    _applyIncidentStatus();
+    _rebuildAllMarkers();
+    _mapSnackFloating('Local TEST $_testCategory created. Nothing uploaded.');
   }
 
   Future<void> _clearMyTestIncidents() async {
-    final mine = incidents.where((i) => i.isTest && !i.resolved).toList();
-    if (mine.isEmpty) {
-      _mapSnack("No active test incidents.");
-      return;
-    }
-    try {
-      for (final i in mine) {
-        await RouteTestService.clearTestIncident(i.id);
-      }
-      _mapSnackFloating(
-        "${mine.length} test incident(s) marked cleared - shown safe again.",
-      );
-    } catch (e) {
-      _mapSnack("Could not clear: $e");
-    }
+    _localTestIncidents.clear();
+    _applyIncidentStatus();
+    _rebuildAllMarkers();
+    _mapSnackFloating('Local test incidents removed.');
   }
 
   void _showTestPanel() {
@@ -2148,8 +2472,7 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    "Fake incidents (marked [TEST], end after 2 h) to test "
-                    "Safe Route without a real incident.",
+                    'Local demo incidents only. No Firebase writes. Use while stationary.',
                     style: TextStyle(color: Colors.white60, fontSize: 12),
                   ),
                   SwitchListTile(
@@ -2196,8 +2519,7 @@ class _MapScreenState extends State<MapScreen> {
                     () {
                       Navigator.pop(c);
                       if (_simulating) {
-                        _stopSimulation();
-                        setState(() {});
+                        cancelNavigation();
                       } else if (routeOptions.isEmpty) {
                         _mapSnack("First draw a route.");
                       } else {
@@ -2220,6 +2542,8 @@ class _MapScreenState extends State<MapScreen> {
 
   void cancelNavigation() {
     _navigationGeneration++;
+    _resetProposal();
+    _localTestIncidents.clear();
     _placeRequest++;
     _rerouting = false;
     _routeRequest++;
@@ -2243,6 +2567,7 @@ class _MapScreenState extends State<MapScreen> {
       destinationLatLng = null;
     });
 
+    _applyIncidentStatus();
     _rebuildAllMarkers();
     if (_usesDashboard) {
       _syncDashboardPosition();
@@ -2995,6 +3320,36 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Widget _navigationBar() {
+    final me = currentPosition;
+    final current = routeOptions.isEmpty
+        ? null
+        : routeOptions[selectedRouteIndex];
+    final pts = current == null ? <List<double>>[] : _optionPoints(current);
+    final projection = me == null
+        ? null
+        : RouteGuard.project(pts, _positionPoint(me));
+    final total = RouteGuard.length(pts);
+    final progressAvailable =
+        _navigationFixUsable &&
+        projection != null &&
+        projection.sideMeters <= RouteGuard.offRouteMeters &&
+        total > 0;
+    final remaining = progressAvailable
+        ? math.max(0.0, total - projection.alongMeters)
+        : total;
+    final mins = current == null || total <= 0
+        ? 0
+        : (current.durationSeconds * remaining / total / 60).ceil();
+    final remainingText = remaining >= 1000
+        ? '${(remaining / 1000).toStringAsFixed(1)} km'
+        : '${remaining.round()} m';
+    final remainingSafety =
+        current == null || me == null || !_reportsReady || !progressAvailable
+        ? null
+        : SafetyScoreService.scoreRoute(
+            points: RouteGuard.remainingRoute(pts, _positionPoint(me)),
+            incidents: incidents,
+          );
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
       decoration: BoxDecoration(
@@ -3012,8 +3367,10 @@ class _MapScreenState extends State<MapScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  !_locationFresh && !_simulating
+                  !_navigationFixUsable
                       ? 'GPS unavailable'
+                      : progressAvailable
+                      ? '~$mins min left'
                       : durationText,
                   style: const TextStyle(
                     fontSize: 18,
@@ -3021,10 +3378,10 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                 ),
                 Text(
-                  routeOptions.isEmpty
+                  current == null
                       ? distanceText
-                      : "$distanceText · ${!_reportsReady ? 'Safety unavailable' : '${_clearanceAvailable ? "Safety" : "Estimated"} ${routeOptions[selectedRouteIndex].safety.score}/100'}"
-                            "${_simulating ? " · SIMULATION" : ""}",
+                      : "${progressAvailable ? '$remainingText left' : distanceText} · ${remainingSafety == null ? 'Remaining risk unavailable' : 'Estimated ${remainingSafety.score}/100'}"
+                            "${_simulating ? ' · SIMULATION' : ''}",
                   style: const TextStyle(color: Colors.black54),
                 ),
               ],
@@ -3058,100 +3415,128 @@ class _MapScreenState extends State<MapScreen> {
 
   Widget _hazardBanner() {
     final h = _hazard;
-    final ago = h?.incident.createdAt == null
-        ? "just now"
-        : "${DateTime.now().difference(h!.incident.createdAt!).inMinutes} min ago";
+    final proposal = _proposalUsable ? _proposedRoute : null;
+    final me = currentPosition;
+    final current = me == null || routeOptions.isEmpty
+        ? null
+        : SafetyScoreService.scoreRoute(
+            points: RouteGuard.remainingRoute(
+              _routePts(selectedRouteIndex),
+              _positionPoint(me),
+            ),
+            incidents: incidents,
+          );
     return Material(
-      color: const Color(0xffC62828),
-      elevation: 8,
-      borderRadius: BorderRadius.circular(16),
+      color: Colors.white,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(18),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
-        child: _rerouting
-            ? const Row(
-                children: [
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const CircleAvatar(
+                  backgroundColor: Color(0xffFEE2E2),
+                  foregroundColor: Color(0xffB91C1C),
+                  child: Icon(Icons.warning_amber_rounded),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    h == null
+                        ? 'Recalculating route'
+                        : '${h.incident.isTest ? "TEST · " : ""}${h.incident.category} reported ${h.metersAhead < 1000 ? "${h.metersAhead.round()} m" : "${(h.metersAhead / 1000).toStringAsFixed(1)} km"} ahead',
+                    style: const TextStyle(
+                      color: _mapNavy,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
                     ),
                   ),
-                  SizedBox(width: 12),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_rerouting || _findingAlternative) ...[
+              const LinearProgressIndicator(minHeight: 3),
+              const SizedBox(height: 6),
+              Text(
+                _simulating
+                    ? 'Checking routes… simulation paused.'
+                    : 'Checking routes from your position…',
+                style: const TextStyle(color: _mapMuted, fontSize: 12),
+              ),
+            ] else if (!_navigationFixUsable || !_reportsReady)
+              const Text(
+                'Live location or report data unavailable. Route changes cannot be verified.',
+                style: TextStyle(color: _mapMuted, fontSize: 12),
+              )
+            else if (proposal != null) ...[
+              Row(
+                children: [
                   Expanded(
                     child: Text(
-                      "Finding a safer route from your position...",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.warning_amber_rounded,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          "${h!.incident.category} reported "
-                          "${h.metersAhead < 1000 ? "${h.metersAhead.round()} m" : "${(h.metersAhead / 1000).toStringAsFixed(1)} km"} "
-                          "ahead on your route",
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 32, top: 2),
-                    child: Text(
-                      "Reported $ago${h.incident.isTest ? " · TEST" : ""}",
+                      'Current remaining route\nEstimated ${current?.score ?? "—"}/100',
                       style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
+                        color: Color(0xffB91C1C),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: _ignoreHazard,
-                        child: const Text(
-                          "Keep route",
-                          style: TextStyle(color: Colors.white70),
-                        ),
+                  Expanded(
+                    child: Text(
+                      'Alternative · ${proposal.durationText}*\nEstimated ${SafetyScoreService.scoreRoute(points: RouteGuard.remainingRoute(_optionPoints(proposal), _positionPoint(me!)), incidents: incidents).score}/100',
+                      style: const TextStyle(
+                        color: Color(0xff047857),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
                       ),
-                      const SizedBox(width: 6),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: const Color(0xffC62828),
-                        ),
-                        onPressed: () => _rerouteFromHere(avoid: h.incident),
-                        icon: const Icon(Icons.alt_route),
-                        label: const Text(
-                          "Safer route",
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ],
               ),
+              const SizedBox(height: 6),
+              const Text(
+                '*ETA at calculation. Avoids known active reports in the route corridor; not a safety guarantee.',
+                style: TextStyle(color: _mapMuted, fontSize: 11),
+              ),
+            ] else
+              Text(
+                _proposalMessage ?? 'Select Find alternative to check again.',
+                style: const TextStyle(color: _mapMuted, fontSize: 12),
+              ),
+            if (h != null && !_rerouting)
+              Wrap(
+                spacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _ignoreHazard,
+                    child: const Text('Keep route'),
+                  ),
+                  FilledButton.icon(
+                    onPressed:
+                        !_reportsReady ||
+                            !_navigationFixUsable ||
+                            _findingAlternative
+                        ? null
+                        : proposal != null
+                        ? _acceptAlternative
+                        : () {
+                            unawaited(_prepareAlternative());
+                          },
+                    icon: const Icon(Icons.alt_route),
+                    label: Text(
+                      proposal != null ? 'Switch route' : 'Find alternative',
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }

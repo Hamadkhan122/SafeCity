@@ -7,7 +7,7 @@
 // navigation, RouteGuard looks at the PART OF THE ROUTE STILL AHEAD and
 // returns the nearest ACTIVE incident that is
 //   - within [corridorMeters] (80 m) of the remaining route, and
-//   - at least [minAheadMeters] (30 m) ahead (not one already passed).
+//   - at or ahead of the user’s projected position (including close hazards).
 // MapScreen then shows an alert and computes a new safe route from the
 // user's CURRENT position that goes around it.
 //
@@ -23,6 +23,19 @@ class RouteHazard {
   final double metersFromRoute; // sideways distance
 
   const RouteHazard(this.incident, this.metersAhead, this.metersFromRoute);
+}
+
+class RouteProjection {
+  final int segment;
+  final double fraction;
+  final double alongMeters;
+  final double sideMeters;
+  const RouteProjection(
+    this.segment,
+    this.fraction,
+    this.alongMeters,
+    this.sideMeters,
+  );
 }
 
 class RouteGuard {
@@ -56,50 +69,70 @@ class RouteGuard {
     return best;
   }
 
-  /// Nearest active incident ahead on the remaining route, or null.
-  /// [ignoreIds] = incidents the user already chose to ignore.
+  /// Project onto segments, not only the closest decoded vertex.
+  static RouteProjection? project(List<List<double>> route, List<double> p) {
+    RouteProjection? best;
+    double along = 0;
+    for (int i = 1; i < route.length; i++) {
+      final a = route[i - 1], b = route[i];
+      final seg = dist(a, b);
+      if (seg == 0) continue;
+      final f = _fraction(p, a, b);
+      final side = _pointToSegment(p, a, b);
+      if (best == null || side < best.sideMeters) {
+        best = RouteProjection(i - 1, f, along + seg * f, side);
+      }
+      along += seg;
+    }
+    return best;
+  }
+
+  static List<List<double>> remainingRoute(
+    List<List<double>> route,
+    List<double> me,
+  ) {
+    final p = project(route, me);
+    if (p == null) return route;
+    final a = route[p.segment], b = route[p.segment + 1];
+    return [
+      [a[0] + (b[0] - a[0]) * p.fraction, a[1] + (b[1] - a[1]) * p.fraction],
+      ...route.skip(p.segment + 1),
+    ];
+  }
+
+  /// Nearest active incident ahead of the user's projected position.
   static RouteHazard? hazardAhead({
     required List<List<double>> route,
     required List<double> me,
     required List<IncidentModel> activeIncidents,
     Set<String> ignoreIds = const {},
   }) {
-    if (route.length < 2) return null;
-    final start = nearestIndex(route, me);
-
-    // cumulative distance along the remaining route
-    final remaining = route.sublist(start);
-    final along = <double>[0];
-    for (int i = 1; i < remaining.length; i++) {
-      along.add(along[i - 1] + dist(remaining[i - 1], remaining[i]));
-    }
-    final offset = dist(me, remaining.first);
-
+    final position = project(route, me);
+    if (position == null || position.sideMeters > offRouteMeters) return null;
     RouteHazard? best;
     for (final inc in activeIncidents) {
-      if (ignoreIds.contains(inc.id)) continue;
+      if (inc.resolved || ignoreIds.contains(inc.id)) continue;
       final p = [inc.latitude, inc.longitude];
-      double bestSide = double.infinity;
-      double bestAlong = 0;
-      for (int i = 1; i < remaining.length; i++) {
-        final side = _pointToSegment(p, remaining[i - 1], remaining[i]);
-        if (side < bestSide) {
-          bestSide = side;
-          bestAlong = along[i - 1] +
-              dist(remaining[i - 1], p)
-                  .clamp(0.0, along[i] - along[i - 1])
-                  .toDouble();
-        }
-      }
-      if (bestSide > corridorMeters) continue;
-      final ahead = bestAlong - offset;
-      if (ahead < minAheadMeters) continue;
+      final projected = project(route, p);
+      if (projected == null || projected.sideMeters > corridorMeters) continue;
+      final ahead = projected.alongMeters - position.alongMeters;
+      // Also warn when a hazard is immediately ahead, not just >=30 m away.
+      if (ahead < 0) continue;
       if (best == null || ahead < best.metersAhead) {
-        best = RouteHazard(inc, ahead, bestSide);
+        best = RouteHazard(inc, ahead, projected.sideMeters);
       }
     }
     return best;
   }
+
+  /// Conservative candidate check: avoid every known active hazard, not
+  /// just the incident that triggered the warning.
+  static bool avoidsAll(
+    List<List<double>> route,
+    Iterable<IncidentModel> active,
+  ) =>
+      route.length >= 2 &&
+      !active.any((i) => !i.resolved && passesNear(route, i));
 
   /// true if [route] passes within [corridorMeters] of [inc].
   static bool passesNear(List<List<double>> route, IncidentModel inc) {
@@ -142,7 +175,8 @@ class RouteGuard {
     const r = 6371000.0;
     final dLat = (b[0] - a[0]) * math.pi / 180;
     final dLng = (b[1] - a[1]) * math.pi / 180;
-    final h = math.sin(dLat / 2) * math.sin(dLat / 2) +
+    final h =
+        math.sin(dLat / 2) * math.sin(dLat / 2) +
         math.cos(a[0] * math.pi / 180) *
             math.cos(b[0] * math.pi / 180) *
             math.sin(dLng / 2) *
@@ -150,9 +184,24 @@ class RouteGuard {
     return 2 * r * math.asin(math.min(1.0, math.sqrt(h)));
   }
 
+  static double _fraction(List<double> p, List<double> a, List<double> b) {
+    final cosLat = math.cos(a[0] * math.pi / 180);
+    final bx = (b[1] - a[1]) * 111320 * cosLat;
+    final by = (b[0] - a[0]) * 110540;
+    final px = (p[1] - a[1]) * 111320 * cosLat;
+    final py = (p[0] - a[0]) * 110540;
+    final len2 = bx * bx + by * by;
+    return len2 == 0
+        ? 0.0
+        : ((px * bx + py * by) / len2).clamp(0.0, 1.0).toDouble();
+  }
+
   /// Distance from point p to segment a-b (local flat projection).
   static double _pointToSegment(
-      List<double> p, List<double> a, List<double> b) {
+    List<double> p,
+    List<double> a,
+    List<double> b,
+  ) {
     final cosLat = math.cos(a[0] * math.pi / 180);
     double x(List<double> q) => (q[1] - a[1]) * 111320 * cosLat;
     double y(List<double> q) => (q[0] - a[0]) * 110540;
