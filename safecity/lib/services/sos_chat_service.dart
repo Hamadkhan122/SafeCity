@@ -167,7 +167,7 @@ class SosChatService {
   myActiveChats(String uid) {
     return chats
         .where("participants", arrayContains: uid)
-        .snapshots()
+        .snapshots(includeMetadataChanges: true)
         .map((s) => s.docs.where((d) => d.data()["active"] == true).toList());
   }
 
@@ -180,7 +180,7 @@ class SosChatService {
           .collection("messages")
           .orderBy("createdAt", descending: true)
           .limit(200)
-          .snapshots();
+          .snapshots(includeMetadataChanges: true);
 
   static Future<void> sendMessage(
     String chatId, {

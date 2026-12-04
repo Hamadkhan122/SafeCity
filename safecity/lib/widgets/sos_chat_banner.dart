@@ -1,45 +1,82 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../screens/sos_chat_screen.dart';
 import '../services/sos_chat_service.dart';
 
-/// Home-screen banner for active emergency chats:
-///  - someone who saved me as emergency contact pressed SOS -> red alert
-///  - my own SOS is still active -> reminder to reopen the chat
-class SosChatBanner extends StatelessWidget {
+/// Retains a stable stream and avoids exposing emergency message text on Home.
+class SosChatBanner extends StatefulWidget {
   final String uid;
   const SosChatBanner({super.key, required this.uid});
 
   @override
+  State<SosChatBanner> createState() => _SosChatBannerState();
+}
+
+class _SosChatBannerState extends State<SosChatBanner> {
+  late Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _stream;
+
+  @override
+  void initState() {
+    super.initState();
+    _stream = SosChatService.myActiveChats(widget.uid);
+  }
+
+  @override
+  void didUpdateWidget(covariant SosChatBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid) {
+      _stream = SosChatService.myActiveChats(widget.uid);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+      return const SizedBox.shrink();
+    }
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-      stream: SosChatService.myActiveChats(uid),
+      stream: _stream,
       builder: (context, snap) {
+        if (snap.hasError || snap.connectionState == ConnectionState.waiting) {
+          return const SizedBox.shrink();
+        }
         final chats = snap.data ?? [];
-        if (chats.isEmpty) return const SizedBox.shrink();
         return Column(
           children: [
-            for (final c in chats) _card(context, c.id, c.data()),
+            for (final c in chats)
+              if (c.data()['participants'] is List &&
+                  (c.data()['participants'] as List).contains(widget.uid))
+                _card(
+                  context,
+                  c.id,
+                  c.data(),
+                  cached: c.metadata.isFromCache || c.metadata.hasPendingWrites,
+                ),
           ],
         );
       },
     );
   }
 
-  Widget _card(BuildContext context, String chatId, Map<String, dynamic> c) {
-    final mine = c["ownerId"] == uid;
+  Widget _card(
+    BuildContext context,
+    String chatId,
+    Map<String, dynamic> c, {
+    required bool cached,
+  }) {
+    final mine = c['ownerId'] == widget.uid;
     final title = mine
-        ? "Your SOS is active"
-        : "🚨 ${(c["ownerName"] ?? "Someone")} needs help!";
-    final subtitle = mine
-        ? "Tap to open your emergency chat"
-        : (c["lastMessage"] ?? "Tap to open the emergency chat").toString();
-
+        ? 'Your emergency SOS'
+        : '${c['ownerName'] ?? 'Someone'} needs help';
+    final subtitle = cached
+        ? 'Last known active · status unconfirmed'
+        : 'Tap to open emergency chat';
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: Material(
-        color: mine ? const Color(0xffB71C1C) : const Color(0xffD32F2F),
+        color: const Color(0xFF991B1B),
         borderRadius: BorderRadius.circular(18),
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
@@ -51,29 +88,52 @@ class SosChatBanner extends StatelessWidget {
             padding: const EdgeInsets.all(14),
             child: Row(
               children: [
-                const CircleAvatar(
-                  backgroundColor: Colors.white,
-                  child: Icon(Icons.forum, color: Color(0xffD32F2F)),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: .14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(Icons.sos, color: Colors.white),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(title,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15)),
-                      const SizedBox(height: 2),
-                      Text(subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 12)),
+                      Text(
+                        cached ? 'CACHED SOS' : 'ACTIVE SOS',
+                        style: const TextStyle(
+                          color: Color(0xFFFECACA),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: .8,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        style: const TextStyle(
+                          color: Color(0xFFFEE2E2),
+                          fontSize: 12,
+                        ),
+                      ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 4),
                 const Icon(Icons.chevron_right, color: Colors.white),
               ],
             ),
