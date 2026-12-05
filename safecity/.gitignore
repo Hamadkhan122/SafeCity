@@ -48,3 +48,7 @@ android/.kotlin/
 errorlog.txt
 
 deps.txt
+
+/android/key.properties
+*.jks
+*.keystore
