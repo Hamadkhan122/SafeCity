@@ -12,6 +12,7 @@ import 'login_screen.dart';
 import 'sos_screen.dart';
 import '../widgets/analytics_consent_tile.dart';
 import '../services/analytics_service.dart';
+import '../widgets/crashlytics_consent_tile.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -402,7 +403,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ]),
                   _section('Privacy', 'Control optional data collection'),
-                  _group([const AnalyticsConsentTile()]),
+                  _group([
+                    const AnalyticsConsentTile(),
+                    const Divider(),
+                    const CrashlyticsConsentTile(),
+                  ]),
                   _section('General', 'Tools and app information'),
                   _group([
                     _tile(

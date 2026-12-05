@@ -10,6 +10,7 @@ import 'services/sos_push_service.dart';
 import 'theme/app_theme.dart';
 import 'services/sos_push_navigation.dart';
 import 'services/analytics_service.dart';
+import 'services/crashlytics_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,6 +19,7 @@ void main() async {
 
   await AppSettings.load();
   await AnalyticsService.init();
+  await CrashlyticsService.init();
   AccidentDetectionService.init();
 
   runApp(const SafeCityApp());
