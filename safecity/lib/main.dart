@@ -6,7 +6,9 @@ import 'screens/splash_screen.dart';
 import 'services/accident_detection_service.dart';
 import 'services/incident_alert_bridge.dart';
 import 'services/settings_service.dart';
+import 'services/sos_push_service.dart';
 import 'theme/app_theme.dart';
+import 'services/sos_push_navigation.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,7 +20,8 @@ void main() async {
   AccidentDetectionService.init();
 
   runApp(const SafeCityApp());
-
+  SosPushService.init();
+  SosPushNavigation.init();
   // Pop-up incident alerts through native service.
   IncidentAlertBridge.init();
 }

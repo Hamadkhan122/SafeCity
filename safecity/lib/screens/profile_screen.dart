@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../services/sos_push_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,6 +14,7 @@ import 'login_screen.dart';
 import 'my_reports_screen.dart';
 import 'settings_screen.dart';
 import 'sos_screen.dart';
+import 'sos_contact_permission_screen.dart';
 
 String _text(Object? value) => value?.toString().trim() ?? '';
 
@@ -72,7 +74,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!mounted || confirmed != true) return;
     setState(() => _signingOut = true);
     try {
-      await FirebaseAuth.instance.signOut();
+      await SosPushService.signOut();
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -364,6 +366,17 @@ class _ProfileAccountState extends State<_ProfileAccount> {
                         : 'Set up your emergency contact',
                     () => _open(const SosScreen()),
                   ),
+                  if (const bool.fromEnvironment(
+                    'SAFECITY_CONTACT_APPROVAL',
+                  )) ...[
+                    const Divider(),
+                    _action(
+                      Icons.verified_user_outlined,
+                      'Trusted SOS Contacts',
+                      'Manage emergency chat permissions',
+                      () => _open(const SosContactPermissionScreen()),
+                    ),
+                  ],
                   const Divider(),
                   _action(
                     Icons.settings_outlined,
@@ -610,27 +623,14 @@ class _ProfileAccountState extends State<_ProfileAccount> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _metric(
-                  'Total reports',
-                  stats.total,
-                  Icons.article_outlined,
-                  colors.primary,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _metric(
-                  'Verified',
-                  stats.verified,
-                  Icons.verified_outlined,
-                  dark ? const Color(0xFF86EFAC) : AppColors.success,
-                ),
-              ),
-            ],
+          SizedBox(
+            width: double.infinity,
+            child: _metric(
+              'Total reports',
+              stats.total,
+              Icons.article_outlined,
+              colors.primary,
+            ),
           ),
           const SizedBox(height: 10),
           Row(
@@ -638,10 +638,10 @@ class _ProfileAccountState extends State<_ProfileAccount> {
             children: [
               Expanded(
                 child: _metric(
-                  'Partial',
-                  stats.partial,
-                  Icons.pending_outlined,
-                  dark ? const Color(0xFFFCD34D) : const Color(0xFF92400E),
+                  'Verified',
+                  stats.verified,
+                  Icons.verified_outlined,
+                  dark ? const Color(0xFF86EFAC) : AppColors.success,
                 ),
               ),
               const SizedBox(width: 10),
@@ -655,11 +655,11 @@ class _ProfileAccountState extends State<_ProfileAccount> {
               ),
             ],
           ),
-          if (stats.other > 0)
+          if (stats.other + stats.partial > 0)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                '${stats.other} pending or other status',
+                '${stats.other + stats.partial} legacy or unrecognized reports',
                 style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
               ),
             ),

@@ -1,0 +1,110 @@
+import 'dart:convert';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'sos_contact_permission_service.dart';
+
+class SosTrustedContactService {
+  SosTrustedContactService._();
+
+  static String _key(String uid) => 'safecity.trusted.contact.v1.$uid';
+
+  static String _phone(String value) => value.replaceAll(RegExp(r'\D'), '');
+
+  static Future<void> save({
+    required String contactUid,
+    required String phone,
+  }) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final number = _phone(phone);
+
+    if (uid == null ||
+        !SosContactPermissionService.validUid(contactUid) ||
+        contactUid == uid ||
+        number.length < 7 ||
+        number.length > 15) {
+      throw ArgumentError('Invalid trusted contact');
+    }
+
+    final approved = await SosContactPermissionService.isApproved(
+      recipientUid: contactUid,
+      ownerUid: uid,
+    ).timeout(const Duration(seconds: 5));
+
+    if (!approved) {
+      throw StateError('Contact has not approved your account');
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+
+    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+      throw StateError('Account changed');
+    }
+
+    final saved = await prefs.setString(
+      _key(uid),
+      jsonEncode({'contactUid': contactUid, 'phone': number}),
+    );
+
+    if (!saved) {
+      throw StateError('Unable to save trusted contact');
+    }
+  }
+
+  static Future<String?> resolve(String? phone) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+
+    if (uid == null || phone == null) return null;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_key(uid));
+
+      if (raw == null) return null;
+
+      final data = jsonDecode(raw);
+
+      if (data is! Map || data['phone'] != _phone(phone)) {
+        return null;
+      }
+
+      final contactUid = data['contactUid'];
+
+      if (contactUid is! String ||
+          contactUid == uid ||
+          !SosContactPermissionService.validUid(contactUid)) {
+        return null;
+      }
+
+      final approved = await SosContactPermissionService.isApproved(
+        recipientUid: contactUid,
+        ownerUid: uid,
+      ).timeout(const Duration(seconds: 5));
+
+      if (FirebaseAuth.instance.currentUser?.uid != uid) {
+        return null;
+      }
+
+      return approved ? contactUid : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> clear() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+
+    if (uid == null) return;
+
+    final prefs = await SharedPreferences.getInstance();
+
+    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+      throw StateError('Account changed');
+    }
+
+    if (!await prefs.remove(_key(uid))) {
+      throw StateError('Unable to remove trusted contact');
+    }
+  }
+}

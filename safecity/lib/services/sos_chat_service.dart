@@ -1,13 +1,13 @@
 // SafeCity - Emergency Live Chat (inside the app)
 // =====================================================
 // Firestore:
-//   sos_chats/{chatId}
+//   sos_chats_v2/{chatId}
 //     ownerId, ownerName, ownerPhone      -> person who pressed SOS
 //     contactUid, contactName, contactPhone -> emergency contact
 //     participants: [ownerId, contactUid?]
 //     active, reason, alertId, latitude, longitude, locationUpdatedAt,
 //     createdAt, endedAt
-//   sos_chats/{chatId}/messages/{id}
+//   sos_chats_v2/{chatId}/messages/{id}
 //     senderId, senderName, text, type (text | location | alert | system),
 //     latitude?, longitude?, createdAt
 //
@@ -15,10 +15,14 @@
 // SafeCity (matched by phone number). They see a red "needs help" banner
 // on their Home screen and can reply in real time.
 
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'sos_push_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'sms_service.dart';
 import 'sos_policy.dart';
+import 'sos_trusted_contact_service.dart';
 
 class SosChatService {
   SosChatService._();
@@ -26,7 +30,7 @@ class SosChatService {
   static final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   static CollectionReference<Map<String, dynamic>> get chats =>
-      _db.collection("sos_chats");
+      _db.collection("sos_chats_v2");
 
   /// Last 10 digits, so 0300-1234567 and +92 300 1234567 match.
   static String phoneKey(String phone) {
@@ -92,6 +96,12 @@ class SosChatService {
       throw StateError('Emergency chat already starting');
     }
     try {
+      final contactUid = await SosTrustedContactService.resolve(contactPhone);
+
+      if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
+        throw StateError('Account changed');
+      }
+
       final existing = await activeChatId();
       if (existing != null) {
         final current =
@@ -118,9 +128,7 @@ class SosChatService {
           .get(const GetOptions(source: Source.server));
       final u = userDoc.data() ?? {};
       final myName = (u['fullName'] ?? me.email ?? 'SafeCity user').toString();
-      final contactUid = contactPhone == null
-          ? null
-          : await findUserByPhone(contactPhone);
+
       if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
         throw StateError('Account changed');
       }
@@ -146,7 +154,8 @@ class SosChatService {
         'lastMessage': text,
         'lastMessageAt': FieldValue.serverTimestamp(),
       });
-      batch.set(ref.collection('messages').doc(), {
+      final initialMessage = ref.collection('messages').doc();
+      batch.set(initialMessage, {
         'senderId': me.uid,
         'senderName': myName,
         'text': text,
@@ -156,6 +165,11 @@ class SosChatService {
         'createdAt': FieldValue.serverTimestamp(),
       });
       await batch.commit();
+      if (contactUid != null) {
+        unawaited(
+          SosPushService.notifyMessage(me.uid, ref.id, initialMessage.id),
+        );
+      }
       return ref.id;
     } finally {
       _starting.remove(me.uid);
@@ -200,7 +214,7 @@ class SosChatService {
     }
     final ref = chats.doc(chatId);
     final msg = ref.collection('messages').doc();
-    await _db.runTransaction((tx) async {
+    final hasContact = await _db.runTransaction<bool>((tx) async {
       final d = (await tx.get(ref)).data();
       if (FirebaseAuth.instance.currentUser?.uid != me.uid ||
           d == null ||
@@ -224,7 +238,11 @@ class SosChatService {
         'lastMessage': text.trim(),
         'lastMessageAt': FieldValue.serverTimestamp(),
       });
+      return d['contactUid'] is String;
     });
+    if (hasContact) {
+      unawaited(SosPushService.notifyMessage(me.uid, chatId, msg.id));
+    }
   }
 
   static Future<void> updateLocation(
@@ -265,14 +283,14 @@ class SosChatService {
     final ref = chats.doc(chatId);
     final msg = ref.collection('messages').doc();
     SmsService.stopLocationUpdates();
-    await _db.runTransaction((tx) async {
+    final hasContact = await _db.runTransaction<bool>((tx) async {
       final d = (await tx.get(ref)).data();
       if (FirebaseAuth.instance.currentUser?.uid != uid ||
           d == null ||
           d['ownerId'] != uid) {
         throw StateError('Only the owner can end SOS');
       }
-      if (d['active'] != true) return;
+      if (d['active'] != true) return false;
       tx.set(msg, {
         'senderId': 'system',
         'senderName': 'SafeCity',
@@ -286,6 +304,10 @@ class SosChatService {
         'lastMessage': text,
         'lastMessageAt': FieldValue.serverTimestamp(),
       });
+      return d['contactUid'] is String;
     });
+    if (hasContact) {
+      unawaited(SosPushService.notifyMessage(uid, chatId, msg.id));
+    }
   }
 }

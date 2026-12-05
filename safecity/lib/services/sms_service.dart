@@ -80,7 +80,7 @@ class SmsService {
       if (generation == _generation && user?.uid != uid) stopLocationUpdates();
     });
     _chatSub = FirebaseFirestore.instance
-        .collection('sos_chats')
+        .collection('sos_chats_v2')
         .doc(chatId)
         .snapshots(includeMetadataChanges: true)
         .listen(
@@ -129,7 +129,7 @@ class SmsService {
       }
       final d =
           (await FirebaseFirestore.instance
-                  .collection('sos_chats')
+                  .collection('sos_chats_v2')
                   .doc(chatId)
                   .get(const GetOptions(source: Source.server))
                   .timeout(const Duration(seconds: 8)))

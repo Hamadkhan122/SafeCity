@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../services/sos_push_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:geolocator/geolocator.dart';
 import 'login_screen.dart';
@@ -24,6 +25,7 @@ import '../models/incident_model.dart';
 import '../services/incident_status_service.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../services/sos_push_navigation.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -64,6 +66,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        SosPushNavigation.homeReady();
+      }
+    });
     WidgetsBinding.instance.addObserver(this);
     setGreeting();
     _loadLastPosition();
@@ -1161,7 +1168,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       width: double.infinity,
                       child: OutlinedButton.icon(
                         onPressed: () async {
-                          await FirebaseAuth.instance.signOut();
+                          await SosPushService.signOut();
 
                           if (!mounted) return;
 

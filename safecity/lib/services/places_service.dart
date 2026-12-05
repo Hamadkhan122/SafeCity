@@ -8,7 +8,7 @@ import 'package:http/http.dart' as http;
 ///   1. Google Places (classic)  -> if refused (billing / legacy API off)
 ///   2. Google Places (New)      -> if refused
 ///   3. OpenStreetMap — FREE, no API key, no credit card:
-///        search  : Photon (debug only)
+///        search  : Photon (debug and release)
 ///        nearby  : Overpass API
 /// Refused providers have a short retry cooldown; autocomplete prefers
 /// the last successful provider. Results are always converted to
@@ -370,10 +370,8 @@ class PlacesService {
         debugPrint('Places search error: ${e.runtimeType}');
       }
     }
-    if (kDebugMode) {
-      final fallback = await _photon(q);
-      if (fallback.isNotEmpty) return fallback;
-    }
+    final fallback = await _photon(q);
+    if (fallback.isNotEmpty) return fallback;
     if (throwOnUnavailable) {
       throw StateError('Place search providers unavailable');
     }
@@ -382,7 +380,7 @@ class PlacesService {
 
   Future<List<dynamic>> _photon(String q) async {
     try {
-      // Worldwide debug fallback; no hardcoded country or city.
+      // Worldwide search fallback; no hardcoded country or city.
       final url =
           "https://photon.komoot.io/api/"
           "?q=${Uri.encodeQueryComponent(q)}"

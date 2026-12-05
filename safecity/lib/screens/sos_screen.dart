@@ -511,7 +511,7 @@ class _SosScreenState extends State<SosScreen> {
       if (p != null && FirebaseAuth.instance.currentUser?.uid == uid) {
         String? alertId;
         try {
-          final ref = FirebaseFirestore.instance.collection('sos_alerts').doc();
+          final ref = FirebaseFirestore.instance.collection('sos_alerts_v2').doc();
           await ref
               .set({
                 'alertId': ref.id,
