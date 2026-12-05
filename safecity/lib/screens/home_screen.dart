@@ -26,6 +26,7 @@ import '../services/incident_status_service.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../services/sos_push_navigation.dart';
+import '../services/analytics_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -66,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    AnalyticsService.log(AnalyticsEvent.homeOpened);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         SosPushNavigation.homeReady();
@@ -1221,6 +1223,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Set<int> _openedTabs = {0};
 
   void _goToTab(int index) {
+    if (index != currentIndex) {
+      final event = switch (index) {
+        0 => AnalyticsEvent.homeOpened,
+        1 => AnalyticsEvent.mapOpened,
+        2 => AnalyticsEvent.reportOpened,
+        3 => AnalyticsEvent.profileOpened,
+        _ => null,
+      };
+
+      if (event != null) {
+        AnalyticsService.log(event);
+      }
+    }
     setState(() {
       currentIndex = index;
       _openedTabs.add(index);

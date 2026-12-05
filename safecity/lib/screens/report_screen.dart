@@ -15,6 +15,7 @@ import '../services/tflite_image_classifier.dart';
 import '../services/cloudinary_service.dart';
 import '../widgets/photo_check_indicator.dart';
 import '../services/report_strike_service.dart';
+import '../services/analytics_service.dart';
 
 class _ReportFailure implements Exception {
   final String message;
@@ -548,6 +549,13 @@ class _ReportScreenState extends State<ReportScreen> {
         'strike': ReportStrikeService.strikeFromFlags(aive.flags),
       });
       saved = true;
+      AnalyticsService.log(AnalyticsEvent.reportSubmitted);
+
+      AnalyticsService.log(
+        aive.isVerified
+            ? AnalyticsEvent.reportVerified
+            : AnalyticsEvent.reportRejected,
+      );
       step(4);
       bool alertCreated = false;
       if (aive.isVerified) {

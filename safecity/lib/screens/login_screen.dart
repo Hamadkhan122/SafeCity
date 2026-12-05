@@ -4,6 +4,7 @@ import '../services/auth_service.dart';
 import '../widgets/auth_layout.dart';
 import 'home_screen.dart';
 import 'signup_screen.dart';
+import '../services/analytics_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -36,6 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
         email: _email.text.trim(),
         password: _password.text,
       );
+      AnalyticsService.log(AnalyticsEvent.loginSuccess);
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const HomeScreen()),

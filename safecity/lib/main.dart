@@ -9,6 +9,7 @@ import 'services/settings_service.dart';
 import 'services/sos_push_service.dart';
 import 'theme/app_theme.dart';
 import 'services/sos_push_navigation.dart';
+import 'services/analytics_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -16,7 +17,7 @@ void main() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
   await AppSettings.load();
-
+  await AnalyticsService.init();
   AccidentDetectionService.init();
 
   runApp(const SafeCityApp());

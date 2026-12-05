@@ -22,6 +22,7 @@ import '../services/incident_status_service.dart';
 import '../services/route_guard.dart';
 import '../services/route_test_service.dart';
 import 'sos_screen.dart';
+import '../services/analytics_service.dart';
 import 'package:flutter/foundation.dart' show Factory, kDebugMode, setEquals;
 import 'package:flutter/gestures.dart'
     show EagerGestureRecognizer, OneSequenceGestureRecognizer;
@@ -1127,6 +1128,7 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _onSearchResultTap(Map<String, dynamic> item) async {
     if (!mounted) return;
+    AnalyticsService.log(AnalyticsEvent.locationSearch);
     _placeRequest++;
     _closeMapSearch();
 

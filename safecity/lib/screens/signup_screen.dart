@@ -5,6 +5,7 @@ import '../services/sos_chat_service.dart';
 import '../widgets/auth_layout.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
+import '../services/analytics_service.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -57,6 +58,7 @@ class _SignupScreenState extends State<SignupScreen> {
               password: _password.text,
             );
         final uid = credential.user!.uid;
+        AnalyticsService.log(AnalyticsEvent.signupSuccess);
         _pendingUid = uid;
         _pendingProfile = {
           'uid': uid,

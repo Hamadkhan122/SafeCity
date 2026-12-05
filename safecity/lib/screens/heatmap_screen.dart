@@ -13,6 +13,7 @@ import '../widgets/safety_map_search.dart';
 import 'map_screen.dart';
 import 'my_reports_screen.dart';
 import 'sos_screen.dart';
+import '../services/analytics_service.dart';
 
 class _RiskBand {
   final String label;
@@ -81,6 +82,7 @@ class _HeatmapScreenState extends State<HeatmapScreen> {
   @override
   void initState() {
     super.initState();
+    AnalyticsService.log(AnalyticsEvent.heatmapViewed);
     _feed.addListener(_rebuild);
     _feed.start();
     _loadStyle();

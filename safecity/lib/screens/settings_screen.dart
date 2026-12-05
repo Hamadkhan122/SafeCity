@@ -10,6 +10,8 @@ import '../theme/app_theme.dart';
 import 'ai_test_lab_screen.dart';
 import 'login_screen.dart';
 import 'sos_screen.dart';
+import '../widgets/analytics_consent_tile.dart';
+import '../services/analytics_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -399,6 +401,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _busy ? null : () => _open(const SosScreen()),
                     ),
                   ]),
+                  _section('Privacy', 'Control optional data collection'),
+                  _group([const AnalyticsConsentTile()]),
                   _section('General', 'Tools and app information'),
                   _group([
                     _tile(
@@ -630,6 +634,7 @@ class _AccidentPreviewState extends State<_AccidentPreview> {
   @override
   void initState() {
     super.initState();
+    AnalyticsService.log(AnalyticsEvent.settingsOpened);
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();

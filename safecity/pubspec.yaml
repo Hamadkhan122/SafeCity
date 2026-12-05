@@ -41,6 +41,7 @@ dependencies:
   image: ^4.5.0
   shared_preferences: ^2.5.5
   firebase_messaging: 15.2.10
+  firebase_analytics: ^11.6.0
 
 dev_dependencies:
   flutter_test:
