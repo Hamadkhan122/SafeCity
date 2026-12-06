@@ -13,6 +13,7 @@ import 'sos_screen.dart';
 import '../widgets/analytics_consent_tile.dart';
 import '../services/analytics_service.dart';
 import '../widgets/crashlytics_consent_tile.dart';
+import '../widgets/performance_consent_tile.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -407,6 +408,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const AnalyticsConsentTile(),
                     const Divider(),
                     const CrashlyticsConsentTile(),
+                    const Divider(),
+                    const PerformanceConsentTile(),
                   ]),
                   _section('General', 'Tools and app information'),
                   _group([

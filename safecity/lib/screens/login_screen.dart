@@ -1,3 +1,4 @@
+import '../services/performance_service.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/auth_service.dart';
@@ -33,9 +34,12 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
     });
     try {
-      await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: _email.text.trim(),
-        password: _password.text,
+      await PerformanceService.measure(
+        PerformanceOperation.login,
+        () => FirebaseAuth.instance.signInWithEmailAndPassword(
+          email: _email.text.trim(),
+          password: _password.text,
+        ),
       );
       AnalyticsService.log(AnalyticsEvent.loginSuccess);
       if (!mounted) return;

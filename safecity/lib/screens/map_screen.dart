@@ -1,3 +1,4 @@
+import '../services/performance_service.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -503,110 +504,119 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _rebuildIncidentMarkers() async {
     final generation = ++_markerGeneration;
-    final filtered = <Map<String, dynamic>>[];
 
-    for (var doc in incidentDocs) {
-      final data = doc.data() as Map<String, dynamic>;
-      if (data["latitude"] == null || data["longitude"] == null) continue;
-      // AIVE: Suspicious reports (and removed categories) are not shown.
-      if (!SafetyScoreService.isPublicReport(data)) continue;
-      if (selectedFilter != "All" && data["category"] != selectedFilter) {
-        continue;
+    final finishMarkers = PerformanceService.begin(
+      PerformanceOperation.mapLoading,
+    );
+
+    try {
+      final filtered = <Map<String, dynamic>>[];
+
+      for (var doc in incidentDocs) {
+        final data = doc.data() as Map<String, dynamic>;
+        if (data["latitude"] == null || data["longitude"] == null) continue;
+        // AIVE: Suspicious reports (and removed categories) are not shown.
+        if (!SafetyScoreService.isPublicReport(data)) continue;
+        if (selectedFilter != "All" && data["category"] != selectedFilter) {
+          continue;
+        }
+        filtered.add({...data, "_docId": doc.id});
       }
-      filtered.add({...data, "_docId": doc.id});
-    }
 
-    final cellSize = _gridCellSizeForZoom(currentZoom);
-    final Map<String, List<Map<String, dynamic>>> buckets = {};
+      final cellSize = _gridCellSizeForZoom(currentZoom);
+      final Map<String, List<Map<String, dynamic>>> buckets = {};
 
-    for (var data in filtered) {
-      final lat = (data["latitude"] as num).toDouble();
-      final lng = (data["longitude"] as num).toDouble();
-      final cellX = (lng / cellSize).floor();
-      final cellY = (lat / cellSize).floor();
-      final key = "$cellX:$cellY";
-      buckets.putIfAbsent(key, () => []).add(data);
-    }
-
-    final Set<Marker> newMarkers = {};
-
-    for (var entry in buckets.entries) {
-      final group = entry.value;
-
-      if (group.length == 1) {
-        final data = group.first;
+      for (var data in filtered) {
         final lat = (data["latitude"] as num).toDouble();
         final lng = (data["longitude"] as num).toDouble();
-        // Cleared by people's answers -> green "safe again" marker.
-        final cleared = _clearedIds.contains(data["_docId"]);
-        final icon = cleared
-            ? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen)
-            : await getIncidentIcon(data["category"] ?? "");
-
-        newMarkers.add(
-          Marker(
-            markerId: MarkerId("incident_${data['_docId']}"),
-            consumeTapEvents: true,
-            position: LatLng(lat, lng),
-            icon: icon,
-            alpha: cleared ? 0.85 : 1.0,
-            infoWindow: InfoWindow(
-              title: cleared
-                  ? "Cleared: ${data["category"]} (safe again)"
-                  : data["category"],
-              snippet: data["description"],
-            ),
-            onTap: () => _showLocationSheet(
-              LatLng(lat, lng),
-              (data["category"] ?? "Incident").toString(),
-              (data["description"] ?? data["address"] ?? "").toString(),
-            ),
-          ),
-        );
-      } else {
-        double avgLat = 0;
-        double avgLng = 0;
-        for (var data in group) {
-          avgLat += (data["latitude"] as num).toDouble();
-          avgLng += (data["longitude"] as num).toDouble();
-        }
-        avgLat /= group.length;
-        avgLng /= group.length;
-
-        final clusterTarget = LatLng(avgLat, avgLng);
-        final clusterIcon = await _createClusterIcon(group.length);
-
-        newMarkers.add(
-          Marker(
-            markerId: MarkerId("cluster_${entry.key}"),
-            anchor: const Offset(0.5, 0.5),
-            consumeTapEvents: true,
-            position: clusterTarget,
-            icon: clusterIcon,
-            onTap: () {
-              if (currentZoom >= 19) {
-                _showLocationSheet(
-                  clusterTarget,
-                  '${group.length} incident reports',
-                  group
-                      .map(
-                        (item) =>
-                            '${item["category"] ?? "Incident"}: ${item["description"] ?? ""}',
-                      )
-                      .join('\n'),
-                );
-              } else {
-                moveCamera(clusterTarget, math.min(currentZoom + 2, 20.0));
-              }
-            },
-          ),
-        );
+        final cellX = (lng / cellSize).floor();
+        final cellY = (lat / cellSize).floor();
+        final key = "$cellX:$cellY";
+        buckets.putIfAbsent(key, () => []).add(data);
       }
-    }
 
-    if (!mounted || generation != _markerGeneration) return;
-    incidentMarkers = newMarkers;
-    _rebuildAllMarkers();
+      final Set<Marker> newMarkers = {};
+
+      for (var entry in buckets.entries) {
+        final group = entry.value;
+
+        if (group.length == 1) {
+          final data = group.first;
+          final lat = (data["latitude"] as num).toDouble();
+          final lng = (data["longitude"] as num).toDouble();
+          // Cleared by people's answers -> green "safe again" marker.
+          final cleared = _clearedIds.contains(data["_docId"]);
+          final icon = cleared
+              ? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen)
+              : await getIncidentIcon(data["category"] ?? "");
+
+          newMarkers.add(
+            Marker(
+              markerId: MarkerId("incident_${data['_docId']}"),
+              consumeTapEvents: true,
+              position: LatLng(lat, lng),
+              icon: icon,
+              alpha: cleared ? 0.85 : 1.0,
+              infoWindow: InfoWindow(
+                title: cleared
+                    ? "Cleared: ${data["category"]} (safe again)"
+                    : data["category"],
+                snippet: data["description"],
+              ),
+              onTap: () => _showLocationSheet(
+                LatLng(lat, lng),
+                (data["category"] ?? "Incident").toString(),
+                (data["description"] ?? data["address"] ?? "").toString(),
+              ),
+            ),
+          );
+        } else {
+          double avgLat = 0;
+          double avgLng = 0;
+          for (var data in group) {
+            avgLat += (data["latitude"] as num).toDouble();
+            avgLng += (data["longitude"] as num).toDouble();
+          }
+          avgLat /= group.length;
+          avgLng /= group.length;
+
+          final clusterTarget = LatLng(avgLat, avgLng);
+          final clusterIcon = await _createClusterIcon(group.length);
+
+          newMarkers.add(
+            Marker(
+              markerId: MarkerId("cluster_${entry.key}"),
+              anchor: const Offset(0.5, 0.5),
+              consumeTapEvents: true,
+              position: clusterTarget,
+              icon: clusterIcon,
+              onTap: () {
+                if (currentZoom >= 19) {
+                  _showLocationSheet(
+                    clusterTarget,
+                    '${group.length} incident reports',
+                    group
+                        .map(
+                          (item) =>
+                              '${item["category"] ?? "Incident"}: ${item["description"] ?? ""}',
+                        )
+                        .join('\n'),
+                  );
+                } else {
+                  moveCamera(clusterTarget, math.min(currentZoom + 2, 20.0));
+                }
+              },
+            ),
+          );
+        }
+      }
+
+      if (!mounted || generation != _markerGeneration) return;
+      incidentMarkers = newMarkers;
+      _rebuildAllMarkers();
+    } finally {
+      finishMarkers();
+    }
   }
 
   Future<BitmapDescriptor> _createClusterIcon(
@@ -1241,6 +1251,10 @@ class _MapScreenState extends State<MapScreen> {
         destinationLatLng = null;
       }
     });
+    final finishRoute = quiet
+        ? () {}
+        : PerformanceService.begin(PerformanceOperation.routeCalculation);
+
     try {
       if (routeOptions.isEmpty && !isNavigating) {
         _cameraBeforeRoute = _lastCamera; // map state before the route
@@ -1302,6 +1316,7 @@ class _MapScreenState extends State<MapScreen> {
           ? _safestRouteIndex()
           : _fastestRouteIndex();
       _drawRoutes();
+      finishRoute();
       if (quiet) return true;
 
       if (mapController != null) {
@@ -1352,6 +1367,7 @@ class _MapScreenState extends State<MapScreen> {
       }
       return false;
     } finally {
+      finishRoute();
       if (mounted && request == _routeRequest) {
         setState(() => _routeLoading = false);
       }

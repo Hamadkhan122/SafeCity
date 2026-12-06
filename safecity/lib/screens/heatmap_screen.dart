@@ -84,7 +84,7 @@ class _HeatmapScreenState extends State<HeatmapScreen> {
     super.initState();
     AnalyticsService.log(AnalyticsEvent.heatmapViewed);
     _feed.addListener(_rebuild);
-    _feed.start();
+    _feed.start(monitorHeatmap: true);
     _loadStyle();
   }
 

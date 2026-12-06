@@ -1,3 +1,4 @@
+import '../services/performance_service.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -157,7 +158,9 @@ class _ReportScreenState extends State<ReportScreen> {
     if (_picking) return 'Waiting for the camera.';
     if (_photoChecking) return 'Checking your photo. Please wait.';
     if (!_categoryChosen) return 'Choose an incident category.';
-    if (!_descriptionReady) return 'Enter a description of 20–250 characters.';
+    if (!_descriptionReady) {
+      return 'Enter a description of 20–250 characters.';
+    }
     if (_locating) return 'Getting your location.';
     if (!_locationReady) return 'Refresh GPS to continue.';
     if (image == null) return 'Capture a live incident photo.';
@@ -477,6 +480,11 @@ class _ReportScreenState extends State<ReportScreen> {
     }
 
     var saved = false;
+
+    final finishSubmission = PerformanceService.begin(
+      PerformanceOperation.incidentSubmission,
+    );
+
     try {
       final run = ++_standingRun;
       final standing = await ReportStrikeService().standing(uid);
@@ -498,17 +506,20 @@ class _ReportScreenState extends State<ReportScreen> {
       });
       step(1);
       // Do not publish a Pending report if the verification service fails.
-      final aive = await AiveService(classifier: const TfliteImageClassifier())
-          .verify(
-            category: category,
-            position: position,
-            userId: uid,
-            description: description,
-            image: file,
-            imageCapturedAt: capturedAt,
-            imageAnalysis: photoAnalysis,
-          )
-          .timeout(const Duration(seconds: 30));
+      final aive = await PerformanceService.measure(
+        PerformanceOperation.aiVerification,
+        () => AiveService(classifier: const TfliteImageClassifier())
+            .verify(
+              category: category,
+              position: position,
+              userId: uid,
+              description: description,
+              image: file,
+              imageCapturedAt: capturedAt,
+              imageAnalysis: photoAnalysis,
+            )
+            .timeout(const Duration(seconds: 30)),
+      );
       if (!mounted || auth.currentUser?.uid != uid) return;
       if (aive.status != AiveStatus.verified &&
           aive.status != AiveStatus.suspicious) {
@@ -549,6 +560,7 @@ class _ReportScreenState extends State<ReportScreen> {
         'strike': ReportStrikeService.strikeFromFlags(aive.flags),
       });
       saved = true;
+      finishSubmission();
       AnalyticsService.log(AnalyticsEvent.reportSubmitted);
 
       AnalyticsService.log(
@@ -622,6 +634,7 @@ class _ReportScreenState extends State<ReportScreen> {
       setState(() => _submissionError = message);
       _message(message);
     } finally {
+      finishSubmission();
       if (mounted) setState(() => loading = false);
     }
   }

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/incident_model.dart';
 import 'incident_status_service.dart';
 import 'safety_score_service.dart';
+import 'performance_service.dart';
 
 /// Screen-local live snapshot. Do not confuse missing data with zero reports.
 class SafetyEvidenceFeed extends ChangeNotifier {
@@ -25,9 +26,47 @@ class SafetyEvidenceFeed extends ChangeNotifier {
 
   bool get clearanceAvailable => _votes != null;
   bool get estimated => !clearanceAvailable;
+  Completer<void>? _heatmapLoad;
+  void _beginHeatmapLoad() {
+    if (!PerformanceService.ready ||
+        !PerformanceService.enabled.value ||
+        PerformanceService.busy.value) {
+      return;
+    }
 
-  void start() {
+    final completion = Completer<void>();
+    _heatmapLoad = completion;
+
+    final result = completion.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {},
+    );
+
+    unawaited(
+      PerformanceService.measure<void>(
+        PerformanceOperation.heatmapLoading,
+        () => result,
+      ),
+    );
+  }
+
+  void _finishHeatmapLoad() {
+    final completion = _heatmapLoad;
+    _heatmapLoad = null;
+
+    if (completion != null && !completion.isCompleted) {
+      completion.complete();
+    }
+  }
+
+  void start({bool monitorHeatmap = false}) {
     if (_disposed) return;
+
+    _finishHeatmapLoad();
+
+    if (monitorHeatmap) {
+      _beginHeatmapLoad();
+    }
     final generation = ++_generation;
     _reportsSub?.cancel();
     _votesSub?.cancel();
@@ -113,13 +152,19 @@ class SafetyEvidenceFeed extends ChangeNotifier {
     incidents = List.unmodifiable(
       source.where((i) => SafetyScoreService.timeFactor(i.createdAt, now) > 0),
     );
+    if (!loading) {
+      _finishHeatmapLoad();
+    }
+
     notifyListeners();
   }
 
   @override
+  @override
   void dispose() {
     _disposed = true;
     _generation++;
+    _finishHeatmapLoad();
     _reportsSub?.cancel();
     _votesSub?.cancel();
     _timer?.cancel();
