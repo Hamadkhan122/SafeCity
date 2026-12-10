@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'geoapify_attribution.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../services/places_service.dart';
@@ -37,7 +38,7 @@ class _SafetyMapSearchState extends State<SafetyMapSearch> {
       try {
         final results = await _places
             .searchPlaces(query, throwOnUnavailable: true)
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 20));
         if (!mounted || token != _token) return;
         setState(() {
           _results = results.whereType<Map<String, dynamic>>().take(8).toList();
@@ -73,7 +74,7 @@ class _SafetyMapSearchState extends State<SafetyMapSearch> {
         if (id == null) throw StateError('Missing place');
         final details = await _places
             .getPlaceDetails(id.toString())
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 20));
         final loc = details?['geometry']?['location'];
         lat = loc?['lat'];
         lng = loc?['lng'];
@@ -112,6 +113,7 @@ class _SafetyMapSearchState extends State<SafetyMapSearch> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        const GeoapifyAttribution(),
         TextField(
           controller: _controller,
           onChanged: _changed,

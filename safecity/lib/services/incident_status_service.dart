@@ -84,6 +84,19 @@ class IncidentStatusService {
         );
   }
 
+  /// Null means votes are not confirmed by the server, not zero answers.
+  static Stream<IncidentVotes?> watchConfirmedVotesOf(String reportDocId) {
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    return _col
+        .where("reportId", isEqualTo: reportDocId)
+        .snapshots(includeMetadataChanges: true)
+        .map(
+          (snap) => snap.metadata.isFromCache || snap.metadata.hasPendingWrites
+              ? null
+              : _aggregate(snap.docs, me)[reportDocId] ?? const IncidentVotes(),
+        );
+  }
+
   /// Live answers of ONE incident (incident details screen).
   static Stream<IncidentVotes> watchVotesOf(String reportDocId) {
     final me = FirebaseAuth.instance.currentUser?.uid;

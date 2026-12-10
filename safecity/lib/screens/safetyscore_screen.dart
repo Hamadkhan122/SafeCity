@@ -26,7 +26,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
   String? _locationMessage;
   LatLng? _point;
   String _name = 'Select an area';
-  double _radius = SafetyScoreService.defaultRadiusMeters;
+  double _radius = SafetyScoreService.searchRadiusMeters;
   int _locationRun = 0;
   SafetyResult? _result;
   List<IncidentModel> _nearby = const [];
@@ -432,6 +432,12 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                       onPressed: _feed.start,
                       icon: const Icon(Icons.refresh),
                     )
+                  else if (r != null && estimate && !_feed.clearanceLoading)
+                    IconButton(
+                      tooltip: 'Retry clearance',
+                      onPressed: _feed.retryClearance,
+                      icon: const Icon(Icons.refresh),
+                    )
                   else if (r != null)
                     const Icon(Icons.keyboard_arrow_up),
                 ],
@@ -440,7 +446,9 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                 const SizedBox(height: 9),
                 Text(
                   estimate
-                      ? 'Clearance status unavailable. Based on available reports.'
+                      ? (_feed.clearanceLoading
+                            ? 'Checking clearance. Score is provisional.'
+                            : '${_feed.clearanceMessage ?? "Clearance unavailable."} Score is provisional.')
                       : 'Based on reported incidents, not a guarantee of safety.',
                   style: TextStyle(
                     color: colors.onSurfaceVariant,

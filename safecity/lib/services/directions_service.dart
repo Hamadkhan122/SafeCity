@@ -2,10 +2,13 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'geoapify_routing.dart';
+import 'route_guard.dart';
 
 /// Driving directions.
 ///
-/// Order:
+/// With GEOAPIFY_API_KEY: Geoapify first, optional OSRM backup.
+/// Without it, legacy provider order:
 ///   1. Google Directions API (classic)
 ///   2. Google Routes API
 ///   3. OSRM (OpenStreetMap routing) — FREE, no API key, no credit card
@@ -30,9 +33,47 @@ import 'package:http/http.dart' as http;
 /// MapScreen then scores every route with SafetyScoreService and picks the
 /// safest one with a reasonable detour.
 class DirectionsService {
+  DirectionsService({String? geoapifyApiKey, http.Client? geoapifyClient})
+    : _geo = GeoapifyRouting(apiKey: geoapifyApiKey, client: geoapifyClient);
+  final GeoapifyRouting _geo;
   static const String apiKey = "AIzaSyAU3UxNT9xlSea9G3iDbIYBDJDqGojSU5s";
-  static bool _legacyBlocked = false;
-  static bool _routesBlocked = false;
+  static DateTime? _legacyRetryAfter;
+  static DateTime? _routesRetryAfter;
+  static bool get _legacyBlocked =>
+      _legacyRetryAfter?.isAfter(DateTime.now()) ?? false;
+  static bool get _routesBlocked =>
+      _routesRetryAfter?.isAfter(DateTime.now()) ?? false;
+  static const _httpTimeout = Duration(seconds: 5);
+  static const _alternativeBudget = Duration(seconds: 5);
+
+  static bool _usableRoute(dynamic route) {
+    try {
+      final points = route['overview_polyline']['points'];
+      final leg = route['legs'][0];
+      final seconds = leg['duration']['value'];
+      final meters = leg['distance']['value'];
+      if (points is! String ||
+          seconds is! num ||
+          !seconds.isFinite ||
+          seconds <= 0 ||
+          meters is! num ||
+          !meters.isFinite ||
+          meters < 0) {
+        return false;
+      }
+      final decoded = _decode(points);
+      return decoded.length >= 2 &&
+          decoded.every(
+            (p) =>
+                p[0].isFinite &&
+                p[1].isFinite &&
+                p[0].abs() <= 90 &&
+                p[1].abs() <= 180,
+          );
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<Map<String, dynamic>?> getDirections({
     required double originLat,
@@ -42,6 +83,16 @@ class DirectionsService {
     bool alternatives = false, // M5: ask for multiple routes
     List<List<double>> avoid = const [], // [lat, lng] incident hotspots
   }) async {
+    if (_geo.configured) {
+      return _geoDirections(
+        originLat,
+        originLng,
+        destLat,
+        destLng,
+        alternatives,
+        avoid,
+      );
+    }
     if (!_legacyBlocked) {
       try {
         final url =
@@ -51,25 +102,29 @@ class DirectionsService {
             "&mode=driving"
             "${alternatives ? "&alternatives=true" : ""}"
             "&key=$apiKey";
-        final r = await http.get(Uri.parse(url));
+        final r = await http.get(Uri.parse(url)).timeout(_httpTimeout);
         if (r.statusCode == 200) {
           final json = jsonDecode(r.body);
-          if (json["status"] == "OK" &&
-              json["routes"] != null &&
-              json["routes"].isNotEmpty) {
-            // Google gave only one route -> build alternatives with OSRM.
-            if (alternatives && (json["routes"] as List).length < 2) {
-              final o = await _osrm(
-                originLat,
-                originLng,
-                destLat,
-                destLng,
-                true,
-                avoid,
-              );
-              if (o != null && (o["routes"] as List).length > 1) return o;
-            }
-            return json;
+          final raw = json["routes"];
+          final valid = raw is List ? raw.where(_usableRoute).toList() : [];
+          if (json["status"] == "OK" && valid.isNotEmpty) {
+            final routes = valid
+                .map(
+                  (r) => <String, dynamic>{
+                    ...Map<String, dynamic>.from(r),
+                    'provider': 'google_directions',
+                  },
+                )
+                .toList();
+            return _completeGoogleRoutes(
+              routes,
+              originLat,
+              originLng,
+              destLat,
+              destLng,
+              alternatives,
+              avoid,
+            );
           }
           debugPrint(
             "getDirections Google status: ${json["status"]} "
@@ -77,11 +132,16 @@ class DirectionsService {
           );
           if (json["status"] == "REQUEST_DENIED" ||
               json["status"] == "OVER_QUERY_LIMIT") {
-            _legacyBlocked = true;
+            _legacyRetryAfter = DateTime.now().add(const Duration(minutes: 2));
+          }
+        } else {
+          debugPrint("Directions API HTTP ${r.statusCode}");
+          if (r.statusCode == 403 || r.statusCode == 429) {
+            _legacyRetryAfter = DateTime.now().add(const Duration(minutes: 2));
           }
         }
       } catch (e) {
-        debugPrint("getDirections error: $e");
+        debugPrint("getDirections error: ${e.runtimeType}");
       }
     }
 
@@ -93,23 +153,226 @@ class DirectionsService {
         destLng,
         alternatives,
       );
-      if (r != null && (!alternatives || (r["routes"] as List).length > 1)) {
-        return r;
-      }
       if (r != null) {
-        final o = await _osrm(
+        return _completeGoogleRoutes(
+          (r['routes'] as List).whereType<Map<String, dynamic>>().toList(),
           originLat,
           originLng,
           destLat,
           destLng,
-          true,
+          alternatives,
           avoid,
         );
-        return (o != null && (o["routes"] as List).length > 1) ? o : r;
       }
     }
 
     return _osrm(originLat, originLng, destLat, destLng, alternatives, avoid);
+  }
+
+  /// Keep successful Google routes. Search the existing fallback only when
+  /// alternatives are insufficient or none clears the supplied hotspots.
+  Future<Map<String, dynamic>> _completeGoogleRoutes(
+    List<Map<String, dynamic>> routes,
+    double oLat,
+    double oLng,
+    double dLat,
+    double dLng,
+    bool alternatives,
+    List<List<double>> avoid,
+  ) async {
+    final hazards = avoid.where(GeoapifyRouting.validPoint).toList();
+    final needsBackup =
+        alternatives &&
+        (routes.length < 2 ||
+            (hazards.isNotEmpty &&
+                !routes.any((r) => _avoidsGeoHazards(r, hazards))));
+    var kept = routes;
+    if (needsBackup) {
+      final backup = await _optionalOsrm(oLat, oLng, dLat, dLng, true, hazards);
+      final raw = backup?['routes'];
+      if (raw is List) {
+        kept = _mergeGeoCandidates([
+          ...routes,
+          ...raw.whereType<Map<String, dynamic>>().where(_usableRoute),
+        ], hazards);
+        // Preserve a Google option even when the fallback is faster.
+        if (!kept.any((r) => routes.contains(r))) {
+          if (kept.length >= maxRoutes) {
+            final blocked = kept.lastIndexWhere(
+              (r) => hazards.isEmpty || !_avoidsGeoHazards(r, hazards),
+            );
+            kept.removeAt(blocked < 0 ? kept.length - 1 : blocked);
+          }
+          kept.add(routes.first);
+          kept.sort((a, b) => _secs(a).compareTo(_secs(b)));
+        }
+      }
+    }
+    if (kDebugMode) {
+      debugPrint(
+        'ROUTE_QA google=${routes.length} returned=${kept.length} '
+        'providers=${kept.map((r) => r["provider"]).toSet().join(",")} '
+        'hazards=${hazards.length} '
+        'clear=${hazards.isEmpty ? "-" : kept.where((r) => _avoidsGeoHazards(r, hazards)).length}',
+      );
+    }
+    return {'status': 'OK', 'routes': kept};
+  }
+
+  /// Geoapify is primary in configured mode; no Google REST calls in this mode.
+  Future<Map<String, dynamic>?> _geoDirections(
+    double oLat,
+    double oLng,
+    double dLat,
+    double dLng,
+    bool alternatives,
+    List<List<double>> avoid, {
+    bool forceDetour = false,
+  }) async {
+    final origin = [oLat, oLng], destination = [dLat, dLng];
+    if (!GeoapifyRouting.validPoint(origin) ||
+        !GeoapifyRouting.validPoint(destination)) {
+      return null;
+    }
+    final hazards = avoid.where(GeoapifyRouting.validPoint).take(3).toList();
+    final responses = await Future.wait([
+      _geo.request(origin, destination),
+      if (alternatives) _geo.request(origin, destination, type: 'short'),
+      if (alternatives && hazards.isEmpty)
+        _geo.request(origin, destination, type: 'less_maneuvers'),
+      if (alternatives && hazards.isNotEmpty)
+        _geo.request(origin, destination, avoid: hazards),
+      if (forceDetour && hazards.isNotEmpty)
+        _geo.request(origin, destination, type: 'short', avoid: hazards),
+    ]);
+    final candidates = responses.expand((r) => r).where(_usableRoute).toList();
+    var kept = _mergeGeoCandidates(candidates, hazards);
+    if (kDebugMode && hazards.isNotEmpty) {
+      debugPrint(
+        'HAZARD_QA provider raw=${candidates.length} '
+        'rawClear=${candidates.where((r) => _avoidsGeoHazards(r, hazards)).length} '
+        'kept=${kept.length} '
+        'keptClear=${kept.where((r) => _avoidsGeoHazards(r, hazards)).length}',
+      );
+    }
+    // Keep a usable Geoapify route even if the optional OSRM request fails.
+    // The existing OSRM waypoint generator also handles hazard detours.
+    final needsBackup =
+        kept.isEmpty ||
+        (alternatives &&
+            (kept.length < 2 ||
+                (hazards.isNotEmpty &&
+                    !kept.any((r) => _avoidsGeoHazards(r, hazards)))));
+    if (needsBackup) {
+      try {
+        final backup = await _osrm(
+          oLat,
+          oLng,
+          dLat,
+          dLng,
+          alternatives,
+          hazards,
+          forceDetour,
+        );
+        final raw = backup?['routes'];
+        if (kDebugMode && hazards.isNotEmpty) {
+          final routes = raw is List
+              ? raw
+                    .whereType<Map<String, dynamic>>()
+                    .where(_usableRoute)
+                    .toList()
+              : <Map<String, dynamic>>[];
+          debugPrint(
+            'HAZARD_QA osrm raw=${routes.length} '
+            'clear=${routes.where((r) => _avoidsGeoHazards(r, hazards)).length}',
+          );
+        }
+        if (raw is List) {
+          kept = _mergeGeoCandidates([
+            ...candidates,
+            ...raw.whereType<Map<String, dynamic>>().where(_usableRoute),
+          ], hazards);
+        }
+      } catch (e) {
+        debugPrint('Optional OSRM backup: ${e.runtimeType}');
+      }
+    }
+    if (kept.isEmpty) return null;
+    debugPrint('Geoapify-first routing returned ${kept.length} route(s)');
+    return {'status': 'OK', 'routes': kept};
+  }
+
+  static bool _avoidsGeoHazards(
+    Map<String, dynamic> r,
+    List<List<double>> hazards,
+  ) {
+    final points = _decode(_poly(r));
+    return hazards.every(
+      (h) => RouteGuard.distanceToRoute(points, h) > RouteGuard.corridorMeters,
+    );
+  }
+
+  static List<Map<String, dynamic>> _mergeGeoCandidates(
+    List<Map<String, dynamic>> candidates,
+    List<List<double>> hazards,
+  ) {
+    if (candidates.isEmpty) return [];
+    candidates.sort((a, b) => _secs(a).compareTo(_secs(b)));
+    final base = candidates.first;
+    final limit = math.max(_secs(base) * 1.6, _secs(base) + 600.0);
+    final kept = <Map<String, dynamic>>[base];
+    // Keep hazard-avoiding candidates ahead of other optional alternatives.
+    final others = candidates.skip(1).toList();
+    if (hazards.isNotEmpty) {
+      others.sort((a, b) {
+        final aSafe = _avoidsGeoHazards(a, hazards),
+            bSafe = _avoidsGeoHazards(b, hazards);
+        return aSafe == bSafe ? _secs(a).compareTo(_secs(b)) : (aSafe ? -1 : 1);
+      });
+    }
+    for (final route in others) {
+      if (kept.length >= maxRoutes) break;
+      final avoids = hazards.isNotEmpty && _avoidsGeoHazards(route, hazards);
+      // A hazard-clear route may exceed the ordinary detour budget. Preserve it
+      // as an option; MapScreen still enforces its automatic-selection limit,
+      // checks all active incidents and requires consent for a hazard switch.
+      if (_secs(route) > limit && !avoids) continue;
+      if (kDebugMode && avoids && _secs(route) > limit) {
+        debugPrint(
+          'HAZARD_QA preserving longer clear candidate: '
+          '${_secs(route)}s (ordinary limit ${limit.round()}s)',
+        );
+      }
+      final path = _decode(_poly(route));
+      if (kept.any(
+        (r) =>
+            _poly(r) == _poly(route) ||
+            (_overlap(path, _decode(_poly(r))) > 0.8 &&
+                !(avoids && !_avoidsGeoHazards(r, hazards))),
+      )) {
+        continue;
+      }
+      kept.add(route);
+    }
+    kept.sort((a, b) => _secs(a).compareTo(_secs(b)));
+    return kept;
+  }
+
+  // A failed optional provider must not discard an already usable route.
+  Future<Map<String, dynamic>?> _optionalOsrm(
+    double oLat,
+    double oLng,
+    double dLat,
+    double dLng,
+    bool alternatives,
+    List<List<double>> avoid,
+  ) async {
+    try {
+      return await _osrm(oLat, oLng, dLat, dLng, alternatives, avoid);
+    } catch (e) {
+      debugPrint("Optional OSRM alternatives: ${e.runtimeType}");
+      return null;
+    }
   }
 
   /// Explicit second search if the normal providers' routes still cross a hazard.
@@ -119,7 +382,17 @@ class DirectionsService {
     required double destLat,
     required double destLng,
     required List<List<double>> avoid,
-  }) => _osrm(originLat, originLng, destLat, destLng, true, avoid, true);
+  }) => _geo.configured
+      ? _geoDirections(
+          originLat,
+          originLng,
+          destLat,
+          destLng,
+          true,
+          avoid,
+          forceDetour: true,
+        )
+      : _osrm(originLat, originLng, destLat, destLng, true, avoid, true);
 
   static String _km(int m) =>
       m < 1000 ? "$m m" : "${(m / 1000).toStringAsFixed(1)} km";
@@ -148,51 +421,60 @@ class DirectionsService {
     bool alternatives,
   ) async {
     try {
-      final r = await http.post(
-        Uri.parse("https://routes.googleapis.com/directions/v2:computeRoutes"),
-        headers: {
-          "Content-Type": "application/json",
-          "X-Goog-Api-Key": apiKey,
-          "X-Goog-FieldMask":
-              "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
-        },
-        body: jsonEncode({
-          "origin": {
-            "location": {
-              "latLng": {"latitude": oLat, "longitude": oLng},
+      final r = await http
+          .post(
+            Uri.parse(
+              "https://routes.googleapis.com/directions/v2:computeRoutes",
+            ),
+            headers: {
+              "Content-Type": "application/json",
+              "X-Goog-Api-Key": apiKey,
+              "X-Goog-FieldMask":
+                  "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
             },
-          },
-          "destination": {
-            "location": {
-              "latLng": {"latitude": dLat, "longitude": dLng},
-            },
-          },
-          "travelMode": "DRIVE",
-          "computeAlternativeRoutes": alternatives,
-        }),
-      );
+            body: jsonEncode({
+              "origin": {
+                "location": {
+                  "latLng": {"latitude": oLat, "longitude": oLng},
+                },
+              },
+              "destination": {
+                "location": {
+                  "latLng": {"latitude": dLat, "longitude": dLng},
+                },
+              },
+              "travelMode": "DRIVE",
+              "computeAlternativeRoutes": alternatives,
+            }),
+          )
+          .timeout(_httpTimeout);
       if (r.statusCode != 200) {
-        debugPrint("Routes API ${r.statusCode}: ${r.body}");
-        if (r.statusCode == 403 || r.statusCode == 400 || r.statusCode == 429) {
-          _routesBlocked = true;
+        debugPrint("Routes API HTTP ${r.statusCode}");
+        if (r.statusCode == 403 || r.statusCode == 429) {
+          _routesRetryAfter = DateTime.now().add(const Duration(minutes: 2));
         }
         return null;
       }
       final routes = <Map<String, dynamic>>[];
       for (final x in (jsonDecode(r.body)["routes"] as List?) ?? []) {
         final meters = (x["distanceMeters"] as num?)?.toInt() ?? 0;
-        final secs =
-            int.tryParse(
-              (x["duration"] ?? "0s").toString().replaceAll("s", ""),
-            ) ??
-            0;
-        routes.add(
-          _route(x["polyline"]?["encodedPolyline"] ?? "", meters, secs),
+        final duration = double.tryParse(
+          (x["duration"] ?? "0s").toString().replaceAll("s", ""),
         );
+        if (duration == null || !duration.isFinite || duration <= 0) continue;
+        final route = _route(
+          x["polyline"]?["encodedPolyline"] ?? "",
+          meters,
+          duration.ceil(),
+        );
+        if (_usableRoute(route)) {
+          route['provider'] = 'google_routes';
+          routes.add(route);
+        }
       }
       return routes.isEmpty ? null : {"status": "OK", "routes": routes};
     } catch (e) {
-      debugPrint("Routes API error: $e");
+      debugPrint("Routes API error: ${e.runtimeType}");
       return null;
     }
   }
@@ -218,21 +500,22 @@ class DirectionsService {
     if (first.isEmpty) return null;
     if (!alternatives) return {"status": "OK", "routes": first};
 
+    final alternativeClock = Stopwatch()..start();
+
     // Fastest route = reference for detour limits and waypoints.
     first.sort((a, b) => _secs(a).compareTo(_secs(b)));
     final base = first.first;
-    final baseSecs = _secs(base);
     final basePts = _decode(_poly(base));
     final samples = _sample(basePts, 100);
-    final kept = <Map<String, dynamic>>[...first];
-    final keptPts = <List<List<double>>>[
-      for (final r in first) _decode(_poly(r)),
-    ];
+    final hazards = avoid.where(GeoapifyRouting.validPoint).toList();
+    var kept = _mergeGeoCandidates([...first], hazards);
+    bool hasClear() =>
+        hazards.isNotEmpty && kept.any((r) => _avoidsGeoHazards(r, hazards));
 
     // ---- candidate waypoints ----
     final waypoints = <List<double>>[];
     // 1. around incident hotspots that lie on the fastest route
-    for (final h in avoid.take(3)) {
+    for (final h in hazards.take(3)) {
       int bi = -1;
       double bd = double.infinity;
       for (int i = 0; i < samples.length; i++) {
@@ -264,35 +547,37 @@ class DirectionsService {
 
     // ---- route through each waypoint (4 at a time) ----
     for (int start = 0; start < waypoints.length; start += 4) {
-      if (kept.length >= maxRoutes) break;
-      final batch = waypoints.skip(start).take(4).toList();
-      final results = await Future.wait(
-        batch.map((w) => _viaClean(oLat, oLng, w, dLat, dLng)),
-      );
-      for (final r in results) {
-        if (r == null || kept.length >= maxRoutes) continue;
-        final secs = _secs(r);
-        final limit = math.max(baseSecs * 1.6, baseSecs + 600.0);
-        if (secs > limit) continue; // detour too long
-        final pts = _decode(_poly(r));
-        // A short diversion around an incident may share >80% of the road.
-        bool avoids(List<List<double>> path) => avoid.every(
-          (h) => _sample(path, 30).every((p) => _dist(p, h) > 95),
-        );
-        if (keptPts.any(
-          (k) =>
-              _overlap(pts, k) > 0.8 &&
-              !(avoid.isNotEmpty && avoids(pts) && !avoids(k)),
-        )) {
-          continue;
-        }
-        kept.add(r);
-        keptPts.add(pts);
+      if ((kept.length >= maxRoutes && (hazards.isEmpty || hasClear())) ||
+          alternativeClock.elapsed >= _alternativeBudget) {
+        break;
       }
+      final batch = waypoints.skip(start).take(4).toList();
+      List<Map<String, dynamic>?> results;
+      try {
+        results = await Future.wait(
+          batch.map(
+            (w) => _viaClean(oLat, oLng, w, dLat, dLng, alternativeClock),
+          ),
+        );
+      } catch (e) {
+        debugPrint("OSRM alternative batch: ${e.runtimeType}");
+        break;
+      }
+      kept = _mergeGeoCandidates([
+        ...kept,
+        ...results.whereType<Map<String, dynamic>>(),
+      ], hazards);
     }
 
-    // Fastest first (like Google's first route).
+    // Fastest first; clear candidates survive the normal duration/overlap cap.
     kept.sort((a, b) => _secs(a).compareTo(_secs(b)));
+    if (kDebugMode) {
+      debugPrint(
+        'ROUTE_QA osrm returned=${kept.length} '
+        'hazards=${hazards.length} '
+        'clear=${hazards.isEmpty ? "-" : kept.where((r) => _avoidsGeoHazards(r, hazards)).length}',
+      );
+    }
     return {"status": "OK", "routes": kept};
   }
 
@@ -304,14 +589,21 @@ class DirectionsService {
     List<double> w,
     double dLat,
     double dLng,
+    Stopwatch clock,
   ) async {
     var wp = w;
     for (int k = 0; k < 3; k++) {
-      final r = await _osrmCall([
-        [oLat, oLng],
-        wp,
-        [dLat, dLng],
-      ], false);
+      final remaining = _alternativeBudget - clock.elapsed;
+      if (remaining <= Duration.zero) return null;
+      final r = await _osrmCall(
+        [
+          [oLat, oLng],
+          wp,
+          [dLat, dLng],
+        ],
+        false,
+        remaining,
+      );
       if (r.isEmpty) return null;
       final spur = _outAndBack(_decode(_poly(r.first)), wp);
       if (spur == null) return r.first;
@@ -338,7 +630,7 @@ class DirectionsService {
             math.cos(b[0] * math.pi / 180) *
             math.sin(dLng / 2) *
             math.sin(dLng / 2);
-    return 2 * rr * math.asin(math.sqrt(h));
+    return 2 * rr * math.asin(math.sqrt(h.clamp(0.0, 1.0)));
   }
 
   /// Google / OSRM encoded polyline -> [lat, lng] points.
@@ -429,7 +721,15 @@ class DirectionsService {
 
   /// Share of route [a] that runs on route [b] (0..1).
   static double _overlap(List<List<double>> a, List<List<double>> b) {
-    final sa = _sample(a, 60), sb = _sample(b, 60);
+    double step(List<List<double>> points) {
+      var length = 0.0;
+      for (var i = 1; i < points.length; i++) {
+        length += _dist(points[i - 1], points[i]);
+      }
+      return math.max(60.0, length / 1500);
+    }
+
+    final sa = _sample(a, step(a)), sb = _sample(b, step(b));
     if (sa.isEmpty) return 1;
     int n = 0;
     for (final p in sa) {
@@ -440,37 +740,42 @@ class DirectionsService {
 
   Future<List<Map<String, dynamic>>> _osrmCall(
     List<List<double>> points,
-    bool alternatives,
-  ) async {
+    bool alternatives, [
+    Duration timeout = _httpTimeout,
+  ]) async {
     try {
       final coords = points.map((p) => "${p[1]},${p[0]}").join(";");
       final url =
           "https://router.project-osrm.org/route/v1/driving/$coords"
           "?overview=full&geometries=polyline"
           "${alternatives ? "&alternatives=3" : ""}";
-      final r = await http.get(
-        Uri.parse(url),
-        headers: {"User-Agent": "SafeCity-FYP/1.0 (Flutter app)"},
-      );
+      final r = await http
+          .get(
+            Uri.parse(url),
+            headers: {"User-Agent": "SafeCity-FYP/1.0 (Flutter app)"},
+          )
+          .timeout(timeout);
       if (r.statusCode != 200) {
-        debugPrint("OSRM ${r.statusCode}: ${r.body}");
+        debugPrint("OSRM HTTP ${r.statusCode}");
         return [];
       }
       final data = jsonDecode(r.body);
       if (data["code"] != "Ok") return [];
       final out = <Map<String, dynamic>>[];
       for (final x in (data["routes"] as List?) ?? []) {
-        out.add(
-          _route(
-            (x["geometry"] ?? "").toString(),
-            (x["distance"] as num?)?.round() ?? 0,
-            (x["duration"] as num?)?.round() ?? 0,
-          ),
+        final route = _route(
+          (x["geometry"] ?? "").toString(),
+          (x["distance"] as num?)?.round() ?? 0,
+          (x["duration"] as num?)?.ceil() ?? 0,
         );
+        if (_usableRoute(route)) {
+          route['provider'] = 'osrm';
+          out.add(route);
+        }
       }
       return out;
     } catch (e) {
-      debugPrint("OSRM error: $e");
+      debugPrint("OSRM error: ${e.runtimeType}");
       return [];
     }
   }

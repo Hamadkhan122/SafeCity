@@ -328,7 +328,11 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
         onTap: () => Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => IncidentDetailScreen(data: data, docId: doc.id),
+            builder: (_) => IncidentDetailScreen(
+              data: data,
+              docId: doc.id,
+              initialDark: _dark,
+            ),
           ),
         ),
         child: Padding(

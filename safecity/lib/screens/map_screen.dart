@@ -13,6 +13,7 @@ import 'package:flutter_polyline_points/flutter_polyline_points.dart';
 import '../services/places_service.dart';
 import '../services/directions_service.dart';
 import '../widgets/legend_drawer.dart';
+import '../widgets/geoapify_attribution.dart';
 import '../widgets/emergency_sos_sheet.dart';
 import '../widgets/safety_score_card.dart';
 import '../models/incident_model.dart';
@@ -878,7 +879,7 @@ class _MapScreenState extends State<MapScreen> {
                 longitude: origin.longitude,
                 type: type,
               )
-              .timeout(const Duration(seconds: 45));
+              .timeout(const Duration(seconds: 40));
           groups.add(group);
           completed++;
         } catch (e) {
@@ -1282,28 +1283,42 @@ class _MapScreenState extends State<MapScreen> {
               ],
             )
             .timeout(const Duration(seconds: 25));
-        // Fallback: some requests fail with alternatives -> try single route.
-        response ??= await directionsService
-            .getDirections(
-              originLat: origin.latitude,
-              originLng: origin.longitude,
-              destLat: destinationLat,
-              destLng: destinationLng,
-            )
-            .timeout(const Duration(seconds: 15));
       } catch (e) {
-        debugPrint("getDirections error: $e");
+        debugPrint("Alternative route request: ${e.runtimeType}");
+      }
+
+      if (!mounted || request != _routeRequest) return false;
+      var options = response == null
+          ? <_RouteOption>[]
+          : _decodeRouteOptions(response);
+
+      // A timeout, exception or unusable response must not skip single-route retry.
+      if (options.isEmpty) {
+        try {
+          response = await directionsService
+              .getDirections(
+                originLat: origin.latitude,
+                originLng: origin.longitude,
+                destLat: destinationLat,
+                destLng: destinationLng,
+              )
+              .timeout(const Duration(seconds: 18));
+          if (!mounted || request != _routeRequest) return false;
+          if (response != null) options = _decodeRouteOptions(response);
+        } catch (e) {
+          debugPrint("Single route request: ${e.runtimeType}");
+        }
       }
 
       if (!mounted || request != _routeRequest) return false;
       if (response == null) {
-        _mapSnack(
-          "Couldn't get directions. Check your internet and try again.",
-        );
+        if (!quiet) {
+          _mapSnack(
+            "Couldn't get directions. Check your internet and try again.",
+          );
+        }
         return false;
       }
-
-      final options = _decodeRouteOptions(response);
 
       if (options.isEmpty) {
         _mapSnack("No route returned for this destination.");
@@ -1405,7 +1420,7 @@ class _MapScreenState extends State<MapScreen> {
             durationText: leg['duration']['text'].toString(),
             durationSeconds: seconds,
             summary: (route['summary'] ?? '').toString(),
-            safety: SafetyScoreService.scoreRoute(
+            safety: _scoreRoute(
               points: pts.map((p) => [p.latitude, p.longitude]).toList(),
               incidents: incidents,
             ),
@@ -1688,7 +1703,7 @@ class _MapScreenState extends State<MapScreen> {
   void _rescoreRoutes() {
     if (routeOptions.isEmpty) return;
     for (final r in routeOptions) {
-      r.safety = SafetyScoreService.scoreRoute(
+      r.safety = _scoreRoute(
         points: r.points.map((p) => [p.latitude, p.longitude]).toList(),
         incidents: incidents,
       );
@@ -1754,7 +1769,9 @@ class _MapScreenState extends State<MapScreen> {
           width: isSelected ? 7 : 5,
           color: isSelected
               ? (_reportsReady && _clearanceAvailable
-                    ? _routeColor(r.safety.level)
+                    ? (r.safety.activeHazardCount > 0
+                          ? Colors.redAccent
+                          : _routeColor(r.safety.level))
                     : _mapBlue)
               : Colors.grey.withValues(alpha: 0.7),
           zIndex: isSelected ? 2 : 1,
@@ -1875,6 +1892,15 @@ class _MapScreenState extends State<MapScreen> {
             SafetyScoreService.isSupportedCategory(i.category),
       )
       .toList();
+
+  RouteSafetyResult _scoreRoute({
+    required List<List<double>> points,
+    required List<IncidentModel> incidents,
+  }) => SafetyScoreService.scoreRoute(
+    points: points,
+    incidents: incidents,
+    activeHazards: _activeIncidents,
+  );
 
   bool get _navigationFixUsable {
     final p = currentPosition;
@@ -2032,9 +2058,31 @@ class _MapScreenState extends State<MapScreen> {
       if (result == null) return [];
       final candidates = _decodeRouteOptions(result).where((r) {
         final pts = _optionPoints(r);
-        return RouteGuard.distanceToRoute(pts, _positionPoint(origin)) <=
-                RouteGuard.corridorMeters &&
-            RouteGuard.avoidsAll(pts, _activeIncidents);
+        final active = _activeIncidents;
+        final originDistance = RouteGuard.distanceToRoute(
+          pts,
+          _positionPoint(origin),
+        );
+        final originOk = originDistance <= RouteGuard.corridorMeters;
+        final avoids = RouteGuard.avoidsAll(pts, active);
+        if (kDebugMode) {
+          final blocked = active
+              .where((i) => RouteGuard.passesNear(pts, i))
+              .length;
+          final targetDistance = RouteGuard.distanceToRoute(pts, [
+            h.incident.latitude,
+            h.incident.longitude,
+          ]);
+          debugPrint(
+            'HAZARD_QA candidate=${r.durationSeconds}s '
+            'originOffset=${originDistance.toStringAsFixed(1)}m '
+            'targetClearance=${targetDistance.toStringAsFixed(1)}m '
+            'corridor=${RouteGuard.corridorMeters}m '
+            'active=${active.length} blocked=$blocked '
+            'originOk=$originOk avoidsAll=$avoids',
+          );
+        }
+        return originOk && avoids;
       }).toList();
       candidates.sort((a, b) {
         final score = b.safety.score.compareTo(a.safety.score);
@@ -2058,6 +2106,9 @@ class _MapScreenState extends State<MapScreen> {
           .timeout(const Duration(seconds: 25));
       if (!stillCurrent()) return;
       var candidates = eligible(result);
+      if (kDebugMode) {
+        debugPrint('HAZARD_QA initial eligible=${candidates.length}');
+      }
       if (candidates.isEmpty) {
         final detours = await directionsService
             .getHazardDetours(
@@ -2070,6 +2121,9 @@ class _MapScreenState extends State<MapScreen> {
             .timeout(const Duration(seconds: 25));
         if (!stillCurrent()) return;
         candidates = eligible(detours);
+        if (kDebugMode) {
+          debugPrint('HAZARD_QA detour eligible=${candidates.length}');
+        }
       }
       if (!stillCurrent()) return;
       setState(() {
@@ -2111,7 +2165,7 @@ class _MapScreenState extends State<MapScreen> {
     final me = _positionPoint(currentPosition!);
     final pts = _optionPoints(route);
     final progress = RouteGuard.project(pts, me);
-    route.safety = SafetyScoreService.scoreRoute(
+    route.safety = _scoreRoute(
       points: RouteGuard.remainingRoute(pts, me),
       incidents: incidents,
     );
@@ -2286,7 +2340,7 @@ class _MapScreenState extends State<MapScreen> {
                   style: const TextStyle(color: Colors.white),
                 ),
                 subtitle: Text(
-                  "${_reportsReady ? "${routeOptions[i].safety.incidentsNearRoute} incident(s) near route" : "Safety data unavailable"}"
+                  "${_reportsReady ? "${routeOptions[i].safety.activeHazardCount > 0 ? "Active hazard · " : ""}${routeOptions[i].safety.incidentsNearRoute} incident(s) near route" : "Safety data unavailable"}"
                   "${i == _fastestRouteIndex() ? " · fastest" : ""}",
                   style: const TextStyle(color: Colors.white60),
                 ),
@@ -2297,7 +2351,9 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                   decoration: BoxDecoration(
                     color: _reportsReady && _clearanceAvailable
-                        ? _routeColor(routeOptions[i].safety.level)
+                        ? (routeOptions[i].safety.activeHazardCount > 0
+                              ? Colors.redAccent
+                              : _routeColor(routeOptions[i].safety.level))
                         : const Color(0xffDBEAFE),
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -2946,6 +3002,18 @@ class _MapScreenState extends State<MapScreen> {
     if (routeOptions.isNotEmpty) {
       final route = routeOptions[selectedRouteIndex];
 
+      if (route.safety.activeHazardCount > 0) {
+        return InkWell(
+          onTap: _showRouteChooser,
+          child: _mapNotice(
+            'Active hazard on route',
+            '${route.safety.activeHazardCount} known active report(s) in the 80 m corridor. Check alternatives.',
+            icon: Icons.warning_amber_rounded,
+            score: '${route.safety.score}',
+          ),
+        );
+      }
+
       if (!_clearanceAvailable) {
         return InkWell(
           onTap: _showRouteChooser,
@@ -3364,7 +3432,7 @@ class _MapScreenState extends State<MapScreen> {
     final remainingSafety =
         current == null || me == null || !_reportsReady || !progressAvailable
         ? null
-        : SafetyScoreService.scoreRoute(
+        : _scoreRoute(
             points: RouteGuard.remainingRoute(pts, _positionPoint(me)),
             incidents: incidents,
           );
@@ -3431,13 +3499,38 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
+  String _detourEstimate(_RouteOption alternative) {
+    final position = currentPosition;
+    if (position == null || routeOptions.isEmpty)
+      return 'Remaining ETA unavailable.';
+    final old = routeOptions[selectedRouteIndex];
+    final pts = _optionPoints(old);
+    final total = RouteGuard.length(pts);
+    final projection = RouteGuard.project(pts, _positionPoint(position));
+    if (total <= 0 ||
+        projection == null ||
+        projection.sideMeters > RouteGuard.offRouteMeters) {
+      return 'Remaining ETA unavailable.';
+    }
+    final fraction = ((total - projection.alongMeters) / total).clamp(0.0, 1.0);
+    final currentMin = (old.durationSeconds * fraction / 60).ceil();
+    final alternativeMin = (alternative.durationSeconds / 60).ceil();
+    final delta = alternativeMin - currentMin;
+    final comparison = delta > 0
+        ? '+$delta min'
+        : delta < 0
+        ? '${-delta} min less'
+        : 'similar ETA';
+    return 'Current ~$currentMin min · alternative ~$alternativeMin min ($comparison).';
+  }
+
   Widget _hazardBanner() {
     final h = _hazard;
     final proposal = _proposalUsable ? _proposedRoute : null;
     final me = currentPosition;
     final current = me == null || routeOptions.isEmpty
         ? null
-        : SafetyScoreService.scoreRoute(
+        : _scoreRoute(
             points: RouteGuard.remainingRoute(
               _routePts(selectedRouteIndex),
               _positionPoint(me),
@@ -3496,7 +3589,7 @@ class _MapScreenState extends State<MapScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Current remaining route\nEstimated ${current?.score ?? "—"}/100',
+                      'Current route · hazard reported\nEstimated ${current?.score ?? "—"}/100',
                       style: const TextStyle(
                         color: Color(0xffB91C1C),
                         fontSize: 13,
@@ -3506,7 +3599,7 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                   Expanded(
                     child: Text(
-                      'Alternative · ${proposal.durationText}*\nEstimated ${SafetyScoreService.scoreRoute(points: RouteGuard.remainingRoute(_optionPoints(proposal), _positionPoint(me!)), incidents: incidents).score}/100',
+                      'Alternative · ${proposal.durationText}*\nEstimated ${_scoreRoute(points: RouteGuard.remainingRoute(_optionPoints(proposal), _positionPoint(me!)), incidents: incidents).score}/100',
                       style: const TextStyle(
                         color: Color(0xff047857),
                         fontSize: 13,
@@ -3515,6 +3608,19 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _detourEstimate(proposal),
+                style: const TextStyle(
+                  color: _mapNavy,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Text(
+                'Alternative distance: ${proposal.distanceText}',
+                style: const TextStyle(color: _mapMuted, fontSize: 12),
               ),
               const SizedBox(height: 6),
               const Text(
@@ -3768,6 +3874,7 @@ class _MapScreenState extends State<MapScreen> {
                     },
                   ),
                 ),
+                if (!keyboardOpen) const GeoapifyAttribution(),
                 if (!keyboardOpen && (isNavigating || !_searchActive))
                   Material(
                     color: Colors.white,

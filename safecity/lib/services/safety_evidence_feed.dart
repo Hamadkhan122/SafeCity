@@ -26,6 +26,11 @@ class SafetyEvidenceFeed extends ChangeNotifier {
 
   bool get clearanceAvailable => _votes != null;
   bool get estimated => !clearanceAvailable;
+  bool clearanceLoading = false;
+  String? clearanceMessage;
+  Timer? _clearanceDeadline;
+  int _clearanceRun = 0;
+
   Completer<void>? _heatmapLoad;
   void _beginHeatmapLoad() {
     if (!PerformanceService.ready ||
@@ -70,6 +75,8 @@ class SafetyEvidenceFeed extends ChangeNotifier {
     final generation = ++_generation;
     _reportsSub?.cancel();
     _votesSub?.cancel();
+    _clearanceDeadline?.cancel();
+    _clearanceRun++;
     _timer?.cancel();
     _initialDeadline?.cancel();
     reportsReady = false;
@@ -77,6 +84,8 @@ class SafetyEvidenceFeed extends ChangeNotifier {
     reportsMessage = null;
     _raw = const [];
     _votes = null;
+    clearanceLoading = true;
+    clearanceMessage = null;
     _publish();
     _initialDeadline = Timer(const Duration(seconds: 15), () {
       if (_disposed || generation != _generation || !loading) return;
@@ -124,22 +133,57 @@ class SafetyEvidenceFeed extends ChangeNotifier {
             _publish();
           },
         );
-    _votesSub = IncidentStatusService.watchConfirmedVotes().listen(
-      (votes) {
-        if (_disposed || generation != _generation) return;
-        _votes = votes;
-        _publish();
-      },
-      onError: (Object error) {
-        if (_disposed || generation != _generation) return;
-        _votes = null;
-        debugPrint('Safety clearance stream: ${error.runtimeType}');
-        _publish();
-      },
-    );
+    retryClearance();
     _timer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (!_disposed && generation == _generation) _publish();
     });
+  }
+
+  /// Retry votes independently: keep the confirmed report feed intact.
+  void retryClearance() {
+    if (_disposed) return;
+    final run = ++_clearanceRun;
+    _votesSub?.cancel();
+    _clearanceDeadline?.cancel();
+    _votes = null;
+    clearanceLoading = true;
+    clearanceMessage = null;
+    _publish();
+    _clearanceDeadline = Timer(const Duration(seconds: 15), () {
+      if (_disposed || run != _clearanceRun || clearanceAvailable) return;
+      clearanceLoading = false;
+      clearanceMessage =
+          'No confirmed clearance data yet. Retry or check connection.';
+      _publish();
+    });
+    _votesSub = IncidentStatusService.watchConfirmedVotes().listen(
+      (votes) {
+        if (_disposed || run != _clearanceRun) return;
+        _votes = votes;
+        if (votes != null) {
+          _clearanceDeadline?.cancel();
+          clearanceLoading = false;
+          clearanceMessage = null;
+        } else if (!clearanceLoading) {
+          clearanceMessage = 'Waiting for server-confirmed clearance data.';
+        }
+        _publish();
+      },
+      onError: (Object error) {
+        if (_disposed || run != _clearanceRun) return;
+        _clearanceDeadline?.cancel();
+        _votes = null;
+        clearanceLoading = false;
+        final code = error is FirebaseException
+            ? error.code
+            : error.runtimeType.toString();
+        clearanceMessage = code == 'permission-denied'
+            ? 'Clearance access denied. Check Firebase permissions.'
+            : 'Clearance unavailable. Check connection and retry.';
+        debugPrint('Safety clearance stream: $code');
+        _publish();
+      },
+    );
   }
 
   void _publish() {
@@ -160,13 +204,14 @@ class SafetyEvidenceFeed extends ChangeNotifier {
   }
 
   @override
-  @override
   void dispose() {
     _disposed = true;
     _generation++;
     _finishHeatmapLoad();
     _reportsSub?.cancel();
     _votesSub?.cancel();
+    _clearanceDeadline?.cancel();
+    _clearanceRun++;
     _timer?.cancel();
     _initialDeadline?.cancel();
     super.dispose();

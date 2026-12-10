@@ -28,8 +28,10 @@ class SosPushService with WidgetsBindingObserver {
   static String? _pendingChallengeId;
 
   static void _enqueue(Future<void> Function() task) {
-    _queue = _queue.then((_) => task()).catchError((Object _) {
-      debugPrint('SafeCity push: operation not confirmed');
+    _queue = _queue.then((_) => task()).catchError((Object error) {
+      debugPrint(
+        'SafeCity push: operation not confirmed (${error.runtimeType})',
+      );
     });
   }
 
@@ -52,6 +54,8 @@ class SosPushService with WidgetsBindingObserver {
           body: jsonEncode(body),
         )
         .timeout(const Duration(seconds: 15));
+    // Log only the fixed endpoint path and numeric status, never payloads.
+    debugPrint('SafeCity push: $path HTTP ${response.statusCode}');
     final data = jsonDecode(response.body);
     if (response.statusCode != 200 ||
         data is! Map ||
@@ -65,9 +69,11 @@ class SosPushService with WidgetsBindingObserver {
   static void init() {
     if (!_supported || _started) return;
     _started = true;
+    debugPrint('SafeCity push: initialized');
     WidgetsBinding.instance.addObserver(_instance);
     FirebaseMessaging.onMessage.listen((message) {
       if (message.data['kind'] == 'device_challenge') {
+        debugPrint('SafeCity push: device challenge received');
         _enqueue(() => _confirm(message));
       }
     }, onError: (Object _) => debugPrint('SafeCity push: receive unavailable'));
@@ -110,6 +116,9 @@ class SosPushService with WidgetsBindingObserver {
         _auth.currentUser?.uid != uid ||
         (settings.authorizationStatus != AuthorizationStatus.authorized &&
             settings.authorizationStatus != AuthorizationStatus.provisional)) {
+      if (!_loggingOut && _auth.currentUser?.uid == uid) {
+        debugPrint('SafeCity push: notification permission unavailable');
+      }
       return;
     }
     // Invalidate the previously shared smoke-test token on first enabled run.
@@ -208,9 +217,30 @@ class SosPushService with WidgetsBindingObserver {
         'chatId': chatId,
         'messageId': messageId,
       });
-      debugPrint('SafeCity push: ${status['status']}');
-    } catch (_) {
-      debugPrint('SafeCity push: notification not confirmed');
+      final result = status['status'];
+      const safeStatuses = {
+        'sent',
+        'queued',
+        'delivered',
+        'accepted',
+        'ok',
+        'duplicate',
+        'already_sent',
+        'no_devices',
+        'no_tokens',
+        'no_recipient',
+        'skipped',
+        'not_registered',
+        'failed',
+        'partial',
+      };
+      debugPrint(
+        'SafeCity push: notify result ${safeStatuses.contains(result) ? result : "unrecognized_status"}',
+      );
+    } catch (error) {
+      debugPrint(
+        'SafeCity push: notification not confirmed (${error.runtimeType})',
+      );
     }
   }
 

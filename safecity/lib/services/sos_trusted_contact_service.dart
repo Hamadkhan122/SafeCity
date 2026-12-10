@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'sos_contact_permission_service.dart';
@@ -61,11 +63,17 @@ class SosTrustedContactService {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_key(uid));
 
-      if (raw == null) return null;
+      if (raw == null) {
+        debugPrint('SafeCity contact: no local trusted-contact link');
+        return null;
+      }
 
       final data = jsonDecode(raw);
 
       if (data is! Map || data['phone'] != _phone(phone)) {
+        debugPrint(
+          'SafeCity contact: saved contact does not match trusted link',
+        );
         return null;
       }
 
@@ -86,8 +94,20 @@ class SosTrustedContactService {
         return null;
       }
 
+      debugPrint(
+        approved
+            ? 'SafeCity contact: approval confirmed'
+            : 'SafeCity contact: approval missing or revoked',
+      );
       return approved ? contactUid : null;
+    } on FirebaseException catch (error) {
+      debugPrint('SafeCity contact: Firebase ${error.code}');
+      return null;
+    } on TimeoutException {
+      debugPrint('SafeCity contact: approval check timed out');
+      return null;
     } catch (_) {
+      debugPrint('SafeCity contact: trusted link unavailable');
       return null;
     }
   }

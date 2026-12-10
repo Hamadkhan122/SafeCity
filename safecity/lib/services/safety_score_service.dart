@@ -49,6 +49,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart' show Color;
 
 import '../models/incident_model.dart';
+import 'route_guard.dart';
 
 enum SafetyLevel { safe, moderate, unsafe }
 
@@ -96,6 +97,7 @@ class RouteSafetyResult {
   final int worstScore;
   final SafetyLevel level;
   final int incidentsNearRoute;
+  final int activeHazardCount;
 
   const RouteSafetyResult({
     required this.score,
@@ -103,6 +105,7 @@ class RouteSafetyResult {
     required this.worstScore,
     required this.level,
     required this.incidentsNearRoute,
+    this.activeHazardCount = 0,
   });
 }
 
@@ -271,6 +274,7 @@ class SafetyScoreService {
   static RouteSafetyResult scoreRoute({
     required List<List<double>> points,
     required List<IncidentModel> incidents,
+    Iterable<IncidentModel> activeHazards = const [],
     DateTime? now,
   }) {
     final samples = _samplePolyline(points, routeSampleSpacingMeters);
@@ -299,7 +303,15 @@ class SafetyScoreService {
     }
 
     final avg = (sum / samples.length).round();
-    final weighted = (0.7 * avg + 0.3 * worst).round();
+    // The weighted risk index is not a clearance guarantee. A known active
+    // hazard must never be presented as a perfect route score.
+    final activeCount = activeHazards
+        .where((i) => !i.resolved && RouteGuard.passesNear(points, i))
+        .map((i) => i.id)
+        .toSet()
+        .length;
+    final rawWeighted = (0.7 * avg + 0.3 * worst).round();
+    final weighted = activeCount > 0 ? math.min(99, rawWeighted) : rawWeighted;
 
     return RouteSafetyResult(
       score: weighted,
@@ -307,6 +319,7 @@ class SafetyScoreService {
       worstScore: worst,
       level: levelFor(weighted),
       incidentsNearRoute: _countNearRoute(samples, incidents, now),
+      activeHazardCount: activeCount,
     );
   }
 

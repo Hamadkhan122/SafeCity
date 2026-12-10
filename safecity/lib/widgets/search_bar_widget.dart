@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'geoapify_attribution.dart';
 
 class SearchBarWidget extends StatelessWidget {
   final TextEditingController controller;
@@ -20,14 +21,13 @@ class SearchBarWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
+        const GeoapifyAttribution(),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 15),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(18),
-            boxShadow: const [
-              BoxShadow(blurRadius: 8, color: Colors.black26),
-            ],
+            boxShadow: const [BoxShadow(blurRadius: 8, color: Colors.black26)],
           ),
           child: TextField(
             controller: controller,

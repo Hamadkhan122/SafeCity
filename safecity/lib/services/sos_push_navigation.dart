@@ -32,6 +32,12 @@ class SosPushNavigation with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(_instance);
 
     FirebaseMessaging.onMessageOpenedApp.listen(_receive);
+    FirebaseMessaging.onMessage.listen(
+      _showForegroundNotice,
+      onError: (Object error) => debugPrint(
+        'SafeCity push: foreground listener unavailable (${error.runtimeType})',
+      ),
+    );
 
     FirebaseAuth.instance.authStateChanges().listen((user) {
       if (user == null || user.uid != _readyUid) {
@@ -64,6 +70,47 @@ class SosPushNavigation with WidgetsBindingObserver {
 
     _readyUid = FirebaseAuth.instance.currentUser?.uid;
     unawaited(_openPending());
+  }
+
+  // Foreground FCM notification messages are not visibly presented by
+  // default. Display a generic in-app notice, never private payload text.
+  static void _showForegroundNotice(RemoteMessage message) {
+    if (message.data['kind'] != 'sos_chat') return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final recipient = message.data['recipientUid'];
+    final chatId = message.data['chatId'];
+    if (uid == null ||
+        recipient != uid ||
+        chatId is! String ||
+        !SosContactPermissionService.validUid(chatId)) {
+      return;
+    }
+    debugPrint('SafeCity push: foreground chat received');
+    if (_readyUid != uid ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    final navigator = AccidentDetectionService.navigatorKey.currentState;
+    if (navigator == null || !navigator.mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(navigator.context);
+    if (messenger == null || !messenger.mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('New SafeCity emergency chat notification'),
+        duration: const Duration(seconds: 6),
+        behavior: SnackBarBehavior.floating,
+        action: SnackBarAction(
+          label: 'Open',
+          // Existing _receive/_openPending performs server membership and
+          // consent verification before opening the chat.
+          onPressed: () {
+            if (FirebaseAuth.instance.currentUser?.uid == uid) {
+              _receive(message);
+            }
+          },
+        ),
+      ),
+    );
   }
 
   static void _receive(RemoteMessage message) {

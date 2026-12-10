@@ -12,6 +12,7 @@
 // Dialer / SMS need the <queries> entries in AndroidManifest.xml (Android 11+).
 
 import 'package:flutter/material.dart';
+import '../widgets/geoapify_attribution.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geolocator/geolocator.dart';
@@ -24,6 +25,7 @@ import '../services/sos_chat_service.dart';
 import '../services/sms_service.dart';
 import '../services/profile_validation.dart';
 import '../services/sos_policy.dart';
+import '../services/sos_contact_permission_service.dart';
 import '../theme/app_theme.dart';
 import 'sos_chat_screen.dart';
 import 'map_screen.dart';
@@ -335,7 +337,7 @@ class _SosScreenState extends State<SosScreen> {
                 longitude: p.longitude,
                 type: type,
               )
-              .timeout(const Duration(seconds: 12));
+              .timeout(const Duration(seconds: 40));
         } catch (_) {
           return [];
         }
@@ -511,7 +513,9 @@ class _SosScreenState extends State<SosScreen> {
       if (p != null && FirebaseAuth.instance.currentUser?.uid == uid) {
         String? alertId;
         try {
-          final ref = FirebaseFirestore.instance.collection('sos_alerts_v2').doc();
+          final ref = FirebaseFirestore.instance
+              .collection('sos_alerts_v2')
+              .doc();
           await ref
               .set({
                 'alertId': ref.id,
@@ -555,7 +559,10 @@ class _SosScreenState extends State<SosScreen> {
         }
       }
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      final chatStatus = await _chatRecipientStatus(chatId, uid);
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
       await _showConfirmation(
+        chatStatus: chatStatus,
         phone: phone,
         name: name,
         hasLocation: p != null,
@@ -574,7 +581,57 @@ class _SosScreenState extends State<SosScreen> {
     }
   }
 
+  // Read confirmed participants rather than equating an existing chat with
+  // an emergency contact having received the alert.
+  Future<String> _chatRecipientStatus(String? chatId, String uid) async {
+    if (chatId == null) return 'Emergency chat not confirmed.';
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('sos_chats_v2')
+          .doc(chatId)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 4));
+      final data = snap.data();
+      if (FirebaseAuth.instance.currentUser?.uid != uid ||
+          data == null ||
+          data['ownerId'] != uid ||
+          data['active'] != true ||
+          snap.metadata.hasPendingWrites) {
+        return 'Emergency chat status not confirmed.';
+      }
+      final contact = data['contactUid'];
+      final participants = data['participants'];
+      if (contact == null &&
+          participants is List &&
+          participants.length == 1 &&
+          participants.first == uid) {
+        return 'Private chat only. No emergency contact is linked to this chat. '
+            'Use SMS or call. To start a shared chat, confirm contact approval in '
+            'Profile and explicitly end the existing private session first.';
+      }
+      if (contact is! String ||
+          participants is! List ||
+          participants.length != 2 ||
+          participants[0] != uid ||
+          participants[1] != contact ||
+          contact == uid) {
+        return 'Emergency chat recipient not confirmed.';
+      }
+      final approved = await SosContactPermissionService.isApproved(
+        recipientUid: contact,
+        ownerUid: uid,
+      ).timeout(const Duration(seconds: 4));
+      if (FirebaseAuth.instance.currentUser?.uid != uid || !approved) {
+        return 'Emergency contact approval not confirmed. Use SMS or call.';
+      }
+      return 'Approved contact linked to chat. Notification delivery is not confirmed.';
+    } catch (_) {
+      return 'Chat exists, but recipient access could not be confirmed. Use SMS or call.';
+    }
+  }
+
   Future<void> _showConfirmation({
+    required String chatStatus,
     required String phone,
     required String? name,
     required bool hasLocation,
@@ -622,11 +679,7 @@ class _SosScreenState extends State<SosScreen> {
                       ? 'Alert record saved.'
                       : 'Alert record not confirmed.',
                 ),
-                Text(
-                  chatId != null
-                      ? 'Emergency chat available.'
-                      : 'Emergency chat not confirmed.',
-                ),
+                Text(chatStatus),
                 const SizedBox(height: 8),
                 Text(
                   trackingStarted
@@ -958,6 +1011,7 @@ class _SosScreenState extends State<SosScreen> {
                 'Nearby help',
                 'Police, hospitals and fire stations from map search',
               ),
+              const GeoapifyAttribution(),
               if (loadingPlaces)
                 const Center(
                   child: Padding(
