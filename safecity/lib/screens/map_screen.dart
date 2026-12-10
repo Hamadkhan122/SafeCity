@@ -3501,8 +3501,9 @@ class _MapScreenState extends State<MapScreen> {
 
   String _detourEstimate(_RouteOption alternative) {
     final position = currentPosition;
-    if (position == null || routeOptions.isEmpty)
+    if (position == null || routeOptions.isEmpty) {
       return 'Remaining ETA unavailable.';
+    }
     final old = routeOptions[selectedRouteIndex];
     final pts = _optionPoints(old);
     final total = RouteGuard.length(pts);
