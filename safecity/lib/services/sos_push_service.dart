@@ -227,6 +227,7 @@ class SosPushService with WidgetsBindingObserver {
         'duplicate',
         'already_sent',
         'no_devices',
+        'no_device',
         'no_tokens',
         'no_recipient',
         'skipped',

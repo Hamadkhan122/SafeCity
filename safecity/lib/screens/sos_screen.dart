@@ -26,8 +26,10 @@ import '../services/sms_service.dart';
 import '../services/profile_validation.dart';
 import '../services/sos_policy.dart';
 import '../services/sos_contact_permission_service.dart';
+import '../services/sos_email_contact_service.dart';
 import '../theme/app_theme.dart';
 import 'sos_chat_screen.dart';
+import 'sos_contact_permission_screen.dart';
 import 'map_screen.dart';
 
 class _Helpline {
@@ -72,6 +74,7 @@ class _SosScreenState extends State<SosScreen> {
 
   String? emergencyContactName;
   String? emergencyContactPhone;
+  String? emergencyContactEmail;
   bool isEditingContact = false;
   bool loadingContact = true;
   bool isSendingSOS = false;
@@ -110,6 +113,7 @@ class _SosScreenState extends State<SosScreen> {
 
   final TextEditingController nameController = TextEditingController();
   final TextEditingController phoneController = TextEditingController();
+  final TextEditingController emailController = TextEditingController();
 
   @override
   void initState() {
@@ -129,6 +133,7 @@ class _SosScreenState extends State<SosScreen> {
     nameController.dispose();
     noteController.dispose();
     phoneController.dispose();
+    emailController.dispose();
     super.dispose();
   }
 
@@ -197,6 +202,9 @@ class _SosScreenState extends State<SosScreen> {
       final phone = contact is Map
           ? (contact['phone'] ?? '').toString().trim()
           : '';
+      final email = SosEmailContactService.normalize(
+        contact is Map ? (contact['email'] ?? '').toString() : '',
+      );
       final valid = name.isNotEmpty && _isValidPhone(phone);
       final ownName = (data['fullName'] ?? user.email ?? 'SafeCity user')
           .toString()
@@ -208,6 +216,7 @@ class _SosScreenState extends State<SosScreen> {
         _senderName = ownName.isEmpty ? 'SafeCity user' : ownName;
         emergencyContactName = valid ? name : null;
         emergencyContactPhone = valid ? phone : null;
+        emergencyContactEmail = valid ? email : null;
         isEditingContact = !valid;
         loadingContact = false;
       });
@@ -241,6 +250,19 @@ class _SosScreenState extends State<SosScreen> {
     if (uid == null) return;
     final name = nameController.text.trim();
     final phone = phoneController.text.trim();
+    final rawEmail = emailController.text.trim();
+    final email = SosEmailContactService.normalize(rawEmail);
+    if (rawEmail.isNotEmpty &&
+        (email == null ||
+            email ==
+                SosEmailContactService.normalize(
+                  FirebaseAuth.instance.currentUser?.email ?? '',
+                ))) {
+      _snack(
+        'Enter another user’s registered email or leave it empty for SMS only.',
+      );
+      return;
+    }
     final error =
         ProfileValidation.name(name) ??
         ProfileValidation.phone(phone, required: true);
@@ -254,7 +276,11 @@ class _SosScreenState extends State<SosScreen> {
           .collection('users')
           .doc(uid)
           .set({
-            'emergency_contact': {'name': name, 'phone': phone},
+            'emergency_contact': {
+              'name': name,
+              'phone': phone,
+              'email': email ?? '',
+            },
           }, SetOptions(merge: true))
           .timeout(const Duration(seconds: 12));
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
@@ -264,6 +290,7 @@ class _SosScreenState extends State<SosScreen> {
         _contactCached = false;
         emergencyContactName = name;
         emergencyContactPhone = phone;
+        emergencyContactEmail = email;
         isEditingContact = false;
       });
       _snack('Emergency contact saved');
@@ -493,7 +520,7 @@ class _SosScreenState extends State<SosScreen> {
     final sender = _senderName;
     _dispatchInProgress = true;
     setState(() => isSendingSOS = true);
-    bool smsOpened = false;
+    const smsOpened = false;
     bool stored = false;
     String? chatId;
     bool trackingStarted = false;
@@ -503,14 +530,14 @@ class _SosScreenState extends State<SosScreen> {
       final text = p == null
           ? SmsService.sosWithoutLocation(sender, reason)
           : SmsService.sosText(sender, reason, p.latitude, p.longitude);
-      // Do not delay the initial emergency SMS for Firestore connectivity.
-      smsAutoSent = await SmsService.send(phone, text);
-      if (!smsAutoSent &&
-          mounted &&
-          FirebaseAuth.instance.currentUser?.uid == uid) {
-        smsOpened = await _openSms(phone, text);
-      }
-      if (p != null && FirebaseAuth.instance.currentUser?.uid == uid) {
+      // Start native SMS independently. Never wait for SMS permission or the
+      // messaging composer before creating the internet SOS.
+      smsAutoSent = false;
+      final smsRequest = SmsService.send(
+        phone,
+        text,
+      ).timeout(const Duration(seconds: 25), onTimeout: () => false);
+      if (FirebaseAuth.instance.currentUser?.uid == uid) {
         String? alertId;
         try {
           final ref = FirebaseFirestore.instance
@@ -520,8 +547,8 @@ class _SosScreenState extends State<SosScreen> {
               .set({
                 'alertId': ref.id,
                 'userId': uid,
-                'latitude': p.latitude,
-                'longitude': p.longitude,
+                'latitude': p?.latitude,
+                'longitude': p?.longitude,
                 'contactName': name,
                 'contactPhone': phone,
                 'timestamp': FieldValue.serverTimestamp(),
@@ -530,33 +557,36 @@ class _SosScreenState extends State<SosScreen> {
           alertId = ref.id;
           stored = true;
         } catch (_) {
-          /* A timed-out write may still complete. No automatic retry. */
+          // A timed-out write may still complete. Do not automatically retry.
         }
         if (FirebaseAuth.instance.currentUser?.uid == uid) {
           try {
             chatId = await SosChatService.startChat(
-              latitude: p.latitude,
-              longitude: p.longitude,
+              latitude: p?.latitude,
+              longitude: p?.longitude,
               contactName: name,
               contactPhone: phone,
+              contactEmail: emergencyContactEmail,
               alertId: alertId,
               reason: reason,
-            ).timeout(const Duration(seconds: 15));
+              resendAlert: true,
+            ).timeout(const Duration(seconds: 35));
           } catch (_) {
-            /* SMS is independent of in-app chat. */
+            // SMS is independent of in-app chat.
           }
         }
-        if (smsAutoSent &&
-            chatId != null &&
-            FirebaseAuth.instance.currentUser?.uid == uid &&
-            SosPolicy.sharingAllowed) {
-          SmsService.startLocationUpdates(
-            chatId: chatId,
-            phone: phone,
-            name: sender,
-          );
-          trackingStarted = true;
-        }
+      }
+      smsAutoSent = await smsRequest;
+      if (smsAutoSent &&
+          chatId != null &&
+          FirebaseAuth.instance.currentUser?.uid == uid &&
+          SosPolicy.sharingAllowed) {
+        SmsService.startLocationUpdates(
+          chatId: chatId,
+          phone: phone,
+          name: sender,
+        );
+        trackingStarted = true;
       }
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
       final chatStatus = await _chatRecipientStatus(chatId, uid);
@@ -568,6 +598,7 @@ class _SosScreenState extends State<SosScreen> {
         hasLocation: p != null,
         stored: stored,
         smsOpened: smsOpened,
+        smsBody: text,
         trackingStarted: trackingStarted,
         chatId: chatId,
       );
@@ -605,9 +636,8 @@ class _SosScreenState extends State<SosScreen> {
           participants is List &&
           participants.length == 1 &&
           participants.first == uid) {
-        return 'Private chat only. No emergency contact is linked to this chat. '
-            'Use SMS or call. To start a shared chat, confirm contact approval in '
-            'Profile and explicitly end the existing private session first.';
+        return 'SMS-only contact for now. Online recipient not confirmed. '
+            'Use Send SMS or call. Add the registered contact email and complete one-time acceptance in Online SOS setup. Send SOS again after setup to try connecting.';
       }
       if (contact is! String ||
           participants is! List ||
@@ -620,11 +650,13 @@ class _SosScreenState extends State<SosScreen> {
       final approved = await SosContactPermissionService.isApproved(
         recipientUid: contact,
         ownerUid: uid,
+        phoneMode: data['contactMode'] == 'phone',
+        phone: data['contactPhone'] as String?,
       ).timeout(const Duration(seconds: 4));
       if (FirebaseAuth.instance.currentUser?.uid != uid || !approved) {
         return 'Emergency contact approval not confirmed. Use SMS or call.';
       }
-      return 'Approved contact linked to chat. Notification delivery is not confirmed.';
+      return 'Online contact linked to chat. Notification delivery is not confirmed.';
     } catch (_) {
       return 'Chat exists, but recipient access could not be confirmed. Use SMS or call.';
     }
@@ -637,6 +669,7 @@ class _SosScreenState extends State<SosScreen> {
     required bool hasLocation,
     required bool stored,
     required bool smsOpened,
+    required String smsBody,
     required bool trackingStarted,
     required String? chatId,
   }) async {
@@ -695,6 +728,14 @@ class _SosScreenState extends State<SosScreen> {
           ),
           actions: [
             TextButton(
+              onPressed: () async {
+                Navigator.pop(dialogContext);
+                final opened = await _openSms(phone, smsBody);
+                if (!opened) _snack('Could not open messaging app.');
+              },
+              child: const Text('Send SMS'),
+            ),
+            TextButton(
               onPressed: () {
                 Navigator.pop(dialogContext);
                 _dial(phone, label: name);
@@ -748,18 +789,15 @@ class _SosScreenState extends State<SosScreen> {
       );
       if (id == null) {
         final p = await _freshPosition();
-        if (p == null) {
-          _snack('Location unavailable. Use SOS SMS or call your contact.');
-          return;
-        }
         if (FirebaseAuth.instance.currentUser?.uid != uid) return;
         id = await SosChatService.startChat(
-          latitude: p.latitude,
-          longitude: p.longitude,
+          latitude: p?.latitude,
+          longitude: p?.longitude,
           contactName: emergencyContactName,
           contactPhone: phone,
+          contactEmail: emergencyContactEmail,
           reason: 'Emergency chat',
-        ).timeout(const Duration(seconds: 15));
+        ).timeout(const Duration(seconds: 35));
       }
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
       _goToChat(id);
@@ -984,6 +1022,50 @@ class _SosScreenState extends State<SosScreen> {
                     const Divider(),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.sms_outlined, color: _colors.primary),
+                      title: const Text('Send SMS'),
+                      subtitle: const Text(
+                        'Works with contacts who do not have SafeCity',
+                      ),
+                      onTap:
+                          busy ||
+                              emergencyContactPhone == null ||
+                              isEditingContact ||
+                              _contactOwnerUid !=
+                                  FirebaseAuth.instance.currentUser?.uid
+                          ? null
+                          : () async {
+                              final phone = emergencyContactPhone;
+                              if (phone != null && !await _openSms(phone, '')) {
+                                _snack('Could not open messaging app.');
+                              }
+                            },
+                    ),
+                    const Divider(),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.verified_user_outlined,
+                        color: _colors.primary,
+                      ),
+                      title: const Text('Online SOS setup'),
+                      subtitle: const Text(
+                        'Manage trusted contacts without phone OTP',
+                      ),
+                      onTap: busy
+                          ? null
+                          : () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => SosContactPermissionScreen(
+                                  contactEmail: emergencyContactEmail,
+                                ),
+                              ),
+                            ),
+                    ),
+                    const Divider(),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
                       leading: Icon(
                         Icons.share_location,
                         color: _colors.primary,
@@ -1103,6 +1185,18 @@ class _SosScreenState extends State<SosScreen> {
                   prefixIcon: Icon(Icons.phone_outlined),
                 ),
               ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: emailController,
+                enabled: !_savingContact,
+                keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: 'Registered email (optional)',
+                  prefixIcon: Icon(Icons.email_outlined),
+                  helperText: 'For online SOS; phone is for SMS and calls',
+                ),
+              ),
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: _savingContact ? null : _saveEmergencyContact,
@@ -1139,6 +1233,7 @@ class _SosScreenState extends State<SosScreen> {
                       ),
                     ),
                     Text(emergencyContactPhone ?? ''),
+                    Text(emergencyContactEmail ?? 'SMS / calls only'),
                     if (_contactCached)
                       Text(
                         'Cached contact',
@@ -1163,6 +1258,7 @@ class _SosScreenState extends State<SosScreen> {
                     : () {
                         nameController.text = emergencyContactName ?? '';
                         phoneController.text = emergencyContactPhone ?? '';
+                        emailController.text = emergencyContactEmail ?? '';
                         setState(() => isEditingContact = true);
                       },
                 icon: const Icon(Icons.edit_outlined),

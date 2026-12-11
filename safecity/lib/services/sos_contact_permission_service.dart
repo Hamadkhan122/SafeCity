@@ -33,11 +33,32 @@ class SosContactPermissionService {
   static Future<bool> isApproved({
     required String recipientUid,
     required String ownerUid,
+    bool phoneMode = false,
+    String? phone,
   }) async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
 
     if (uid == null || (uid != recipientUid && uid != ownerUid)) {
       throw StateError('Unauthorized contact check');
+    }
+
+    if (phoneMode) {
+      if (!validUid(recipientUid) || !validUid(ownerUid) ||
+          recipientUid == ownerUid || phone == null) {
+        return false;
+      }
+      final db = FirebaseFirestore.instance;
+      final link = await db.collection('sos_phone_permissions').doc(recipientUid)
+          .collection('owners').doc(ownerUid).get(const GetOptions(source: Source.server));
+      if (!link.exists || link.data()?['allowed'] != true ||
+          link.data()?['phone'] != phone) {
+        return false;
+      }
+      final pref = await db.collection('sos_phone_preferences').doc(recipientUid)
+          .get(const GetOptions(source: Source.server));
+      return FirebaseAuth.instance.currentUser?.uid == uid &&
+          pref.data()?['enabled'] == true && pref.data()?['phone'] == phone &&
+          pref.data()?['epoch'] == link.data()?['epoch'];
     }
 
     final snapshot = await _ref(

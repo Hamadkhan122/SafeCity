@@ -193,6 +193,8 @@ class SosPushNavigation with WidgetsBindingObserver {
       final approved = await SosContactPermissionService.isApproved(
         recipientUid: contact,
         ownerUid: owner,
+        phoneMode: data['contactMode'] == 'phone',
+        phone: data['contactPhone'] as String?,
       ).timeout(const Duration(seconds: 5));
 
       if (!approved ||

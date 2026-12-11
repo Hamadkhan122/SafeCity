@@ -10,6 +10,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/phone_service.dart';
 import '../services/settings_service.dart';
@@ -174,6 +175,10 @@ class _SosChatScreenState extends State<SosChatScreen> {
 
   Future<void> _send(String text, {String type = "text"}) async {
     final t = text.trim();
+    if (_chat['contactUid'] is! String) {
+      _snack('Online recipient unavailable. Use Send SMS or call.');
+      return;
+    }
     if (t.isEmpty ||
         _sending ||
         _ending ||
@@ -203,7 +208,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
       if (SosChatPresentation.shouldClearDraft(draft, t, _textC.text)) {
         _textC.clear();
       }
-      if (type == "text") await _forwardBySms(t, urgent: urgent);
+      // Internet chat never submits a carrier SMS.
     } catch (_) {
       _snack("Message not confirmed. Check connection before retrying.");
     } finally {
@@ -212,7 +217,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
   }
 
   Future<void> _sendLocation() async {
-    if (!_activeParticipant || _sending || _ending || _endedConfirmed) {
+    if (_chat['contactUid'] is! String || !_activeParticipant || _sending || _ending || _endedConfirmed) {
       return;
     }
     if (!_serverConfirmed) {
@@ -258,9 +263,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
           _snack('Location message saved; map update not confirmed.');
         }
       }
-      await _forwardBySms(
-        "My current location: ${SmsService.mapsLink(p.latitude, p.longitude)}",
-      );
+      // Location messages are also internet-only; SMS is explicit.
     } catch (e) {
       _snack("Location could not be shared or confirmed.");
     } finally {
@@ -336,29 +339,22 @@ class _SosChatScreenState extends State<SosChatScreen> {
     }
   }
 
-  /// If the emergency contact is NOT on SafeCity, the person in danger's
-  /// chat messages are also sent to them by SMS, so they can read exactly
-  /// what was typed (any language).
-  Future<void> _forwardBySms(String text, {bool urgent = false}) async {
-    if (!_activeParticipant ||
-        !_isOwner ||
-        _ending ||
-        _chat["contactUid"] != null) {
-      return;
-    }
-    final phone = (_chat["contactPhone"] ?? "").toString();
-    if (phone.trim().isEmpty) {
-      return;
-    }
-    final name = (_chat["ownerName"] ?? "SafeCity user").toString();
-    final ok = await SmsService.send(
-      phone,
-      "${urgent ? "URGENT - " : ""}$name (SafeCity SOS): $text",
-    );
-    if (ok) {
-      _snack("SMS request accepted; delivery unconfirmed.");
-    } else {
-      _snack("Chat message saved, but SMS not confirmed.");
+  /// Separate, explicit SMS action. The carrier composer requires the user
+  /// to press Send and works without the application's SEND_SMS permission.
+  Future<void> _composeSms() async {
+    if (!_activeParticipant || _ending || _endedConfirmed) return;
+    final phone = (_chat[_isOwner ? 'contactPhone' : 'ownerPhone'] ?? '')
+        .toString().replaceAll(RegExp(r'[^0-9+]'), '');
+    if (phone.isEmpty) { _snack('Contact phone unavailable.'); return; }
+    final body = _textC.text.trim();
+    try {
+      final opened = await launchUrl(
+        Uri.parse('sms:$phone?body=${Uri.encodeComponent(body)}'),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) _snack('Messaging app unavailable.');
+    } catch (_) {
+      _snack('Could not open messaging app.');
     }
   }
 
@@ -384,6 +380,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
   }
 
   bool get _canSend =>
+      _chat['contactUid'] is String &&
       _activeParticipant &&
       _serverConfirmed &&
       !_sending &&
@@ -606,6 +603,8 @@ class _SosChatScreenState extends State<SosChatScreen> {
         ? (cached ? 'Last known ended state' : 'Read-only conversation')
         : !_serverConfirmed
         ? 'Connection not confirmed · sending paused'
+        : _chat['contactUid'] is! String
+        ? 'SMS-only contact · use Send SMS or call'
         : owner && _trackingPaused
         ? 'Automatic sharing paused here'
         : owner && !SosPolicy.sharingAllowed
@@ -1015,7 +1014,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
                 textInputAction: TextInputAction.send,
                 onSubmitted: _canSend ? _send : null,
                 decoration: InputDecoration(
-                  hintText: 'Message…',
+                  hintText: _chat['contactUid'] is String ? 'Online message…' : 'Type SMS…',
                   filled: true,
                   fillColor: _theme.scaffoldBackgroundColor,
                   isDense: true,
@@ -1033,6 +1032,11 @@ class _SosChatScreenState extends State<SosChatScreen> {
                   ),
                 ),
               ),
+            ),
+            IconButton(
+              tooltip: 'Send SMS (carrier messaging)',
+              onPressed: _activeParticipant && !_ending ? _composeSms : null,
+              icon: const Icon(Icons.sms_outlined),
             ),
             const SizedBox(width: 6),
             IconButton.filled(

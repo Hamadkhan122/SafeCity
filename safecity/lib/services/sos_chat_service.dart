@@ -12,7 +12,7 @@
 //     latitude?, longitude?, createdAt
 //
 // The emergency contact joins the chat automatically if they also use
-// SafeCity (matched by phone number). They see a red "needs help" banner
+// SafeCity (one-time accepted email contact). They see a red "needs help" banner
 // on their Home screen and can reply in real time.
 
 import 'dart:async';
@@ -22,7 +22,8 @@ import 'sos_push_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'sms_service.dart';
 import 'sos_policy.dart';
-import 'sos_trusted_contact_service.dart';
+import 'sos_phone_contact_service.dart';
+import 'sos_email_contact_service.dart';
 
 class SosChatService {
   SosChatService._();
@@ -32,30 +33,11 @@ class SosChatService {
   static CollectionReference<Map<String, dynamic>> get chats =>
       _db.collection("sos_chats_v2");
 
-  /// Last 10 digits, so 0300-1234567 and +92 300 1234567 match.
-  static String phoneKey(String phone) {
-    final d = phone.replaceAll(RegExp(r'\D'), '');
-    return d.length > 10 ? d.substring(d.length - 10) : d;
-  }
+  static String phoneKey(String phone) =>
+      SosPhoneContactService.normalize(phone) ?? phone.trim();
 
-  /// SafeCity user whose phone matches [phone], or null.
-  static Future<String?> findUserByPhone(String phone) async {
-    final key = phoneKey(phone);
-    if (key.length < 7) return null;
-    final me = FirebaseAuth.instance.currentUser?.uid;
-    if (me == null) return null;
-    try {
-      final q = await _db
-          .collection('users')
-          .where('phoneKey', isEqualTo: key)
-          .get(const GetOptions(source: Source.server))
-          .timeout(const Duration(seconds: 6));
-      if (FirebaseAuth.instance.currentUser?.uid != me) return null;
-      // Do not guess between multiple accounts with the same unverified phone key.
-      if (q.docs.length == 1 && q.docs.first.id != me) return q.docs.first.id;
-    } catch (_) {}
-    return null;
-  }
+  // Legacy API retained for callers; unverified numbers never resolve accounts.
+  static Future<String?> findUserByPhone(String phone) async => null;
 
   /// Return the current owner's active chat without implicitly ending an SOS.
   static Future<String?> activeChatId() async {
@@ -81,27 +63,34 @@ class SosChatService {
 
   /// Create or reuse a chat. Same-process guard; cross-device uniqueness needs backend support.
   static Future<String> startChat({
-    required double latitude,
-    required double longitude,
+    required double? latitude,
+    required double? longitude,
     String? contactName,
     String? contactPhone,
+    String? contactEmail,
     String? alertId,
     String reason = 'SOS',
+    bool resendAlert = false,
   }) async {
     final me = FirebaseAuth.instance.currentUser;
-    if (me == null || !SosPolicy.validCoordinates(latitude, longitude)) {
+    final hasLocation = SosPolicy.validCoordinates(latitude, longitude);
+    if (me == null ||
+        (!hasLocation && (latitude != null || longitude != null))) {
       throw StateError('Invalid SOS session');
     }
     if (!_starting.add(me.uid)) {
       throw StateError('Emergency chat already starting');
     }
     try {
-      final contactUid = await SosTrustedContactService.resolve(contactPhone);
+      final normalized = SosPhoneContactService.normalize(contactPhone ?? '');
+      final contactUid = await SosEmailContactService.resolve(contactEmail);
+      final storedPhone = normalized ?? contactPhone;
 
       if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
         throw StateError('Account changed');
       }
 
+      String? replacedPrivateId;
       final existing = await activeChatId();
       if (existing != null) {
         final current =
@@ -119,8 +108,33 @@ class SosChatService {
         if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
           throw StateError('Account changed');
         }
-        await updateLocation(existing, latitude, longitude);
-        return existing;
+        if (current['contactUid'] == contactUid &&
+            current['contactMode'] != 'phone') {
+          if (hasLocation) {
+            await updateLocation(existing, latitude!, longitude!);
+          }
+          if (resendAlert && contactUid != null) {
+            await sendMessage(
+              existing,
+              text: '$reason — I need help.',
+              urgent: true,
+            );
+          }
+          return existing;
+        }
+        // Never attach a new recipient to historical private messages.
+        // Replace only an owner-only session; do not silently end a shared SOS.
+        if (current['contactUid'] != null || contactUid == null) {
+          throw StateError(
+            'Existing shared SOS must be ended before changing recipient',
+          );
+        }
+        // An explicit new SOS can replace the old private session atomically.
+        // Opening an existing private chat must not stop its SMS updates.
+        if (!resendAlert) {
+          return existing;
+        }
+        replacedPrivateId = existing;
       }
       final userDoc = await _db
           .collection('users')
@@ -133,23 +147,26 @@ class SosChatService {
         throw StateError('Account changed');
       }
       final ref = chats.doc();
-      final text = '$reason — I need help. My current location is attached.';
+      final text = hasLocation
+          ? '$reason — I need help. My current location is attached.'
+          : '$reason — I need help. GPS location unavailable.';
       final batch = _db.batch();
       batch.set(ref, {
         'chatId': ref.id,
         'ownerId': me.uid,
         'ownerName': myName,
-        'ownerPhone': (u['phone'] ?? '').toString(),
+        'ownerPhone': me.phoneNumber ?? (u['phone'] ?? '').toString(),
         'contactUid': contactUid,
         'contactName': contactName,
-        'contactPhone': contactPhone,
+        'contactPhone': storedPhone,
+        if (contactUid != null) 'contactMode': 'manual',
         'participants': [me.uid, if (contactUid != null) contactUid],
         'active': true,
         'reason': reason,
         'alertId': alertId,
         'latitude': latitude,
         'longitude': longitude,
-        'locationUpdatedAt': FieldValue.serverTimestamp(),
+        'locationUpdatedAt': hasLocation ? FieldValue.serverTimestamp() : null,
         'createdAt': FieldValue.serverTimestamp(),
         'lastMessage': text,
         'lastMessageAt': FieldValue.serverTimestamp(),
@@ -160,10 +177,27 @@ class SosChatService {
         'senderName': myName,
         'text': text,
         'type': 'alert',
-        'latitude': latitude,
-        'longitude': longitude,
+        if (hasLocation) 'latitude': latitude,
+        if (hasLocation) 'longitude': longitude,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      if (replacedPrivateId != null) {
+        final previous = chats.doc(replacedPrivateId);
+        const endedText = 'Private session replaced by a new shared SOS.';
+        batch.update(previous, {
+          'active': false,
+          'endedAt': FieldValue.serverTimestamp(),
+          'lastMessage': endedText,
+          'lastMessageAt': FieldValue.serverTimestamp(),
+        });
+        batch.set(previous.collection('messages').doc(), {
+          'senderId': 'system',
+          'senderName': 'SafeCity',
+          'text': endedText,
+          'type': 'system',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
       await batch.commit();
       if (contactUid != null) {
         unawaited(
@@ -219,6 +253,7 @@ class SosChatService {
       if (FirebaseAuth.instance.currentUser?.uid != me.uid ||
           d == null ||
           d['active'] != true ||
+          d['contactUid'] is! String ||
           d['participants'] is! List ||
           !(d['participants'] as List).contains(me.uid)) {
         throw StateError('Chat inactive or unavailable');

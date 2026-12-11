@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 
-import '../services/sos_contact_permission_service.dart';
-import '../services/sos_trusted_contact_service.dart';
+import '../services/sos_email_contact_service.dart';
 
 class SosContactPermissionScreen extends StatefulWidget {
-  const SosContactPermissionScreen({super.key});
+  const SosContactPermissionScreen({super.key, this.contactEmail});
+  final String? contactEmail;
 
   @override
   State<SosContactPermissionScreen> createState() =>
@@ -15,224 +15,255 @@ class SosContactPermissionScreen extends StatefulWidget {
 
 class _SosContactPermissionScreenState
     extends State<SosContactPermissionScreen> {
-  final _controller = TextEditingController();
   final _uid = FirebaseAuth.instance.currentUser?.uid;
-  final _phoneController = TextEditingController();
   bool _busy = false;
   String _status = '';
-
-  Future<void> _execute(String action) async {
-    if (_busy) return;
-
-    final ownerUid = _controller.text.trim();
-
-    if (_uid == null ||
-        FirebaseAuth.instance.currentUser?.uid != _uid ||
-        !SosContactPermissionService.validUid(ownerUid) ||
-        ownerUid == _uid) {
-      setState(() {
-        _status = 'Enter a valid contact account ID.';
-      });
-      return;
-    }
-
-    setState(() {
-      _busy = true;
-      _status = '';
-    });
-
-    try {
-      if (action == 'approve') {
-        await SosContactPermissionService.approve(ownerUid);
-      } else if (action == 'revoke') {
-        await SosContactPermissionService.revoke(ownerUid);
-      }
-
-      final approved = await SosContactPermissionService.isApproved(
-        recipientUid: _uid,
-        ownerUid: ownerUid,
-      );
-
-      if (!mounted) return;
-
-      setState(() {
-        _status = approved ? 'Contact approved.' : 'Contact is not approved.';
-      });
-    } catch (_) {
-      if (!mounted) return;
-
-      setState(() {
-        _status = 'Operation not confirmed. Please try again.';
-      });
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
-    }
-  }
-
-  Future<void> _linkContact({bool remove = false}) async {
-    if (_busy ||
-        _uid == null ||
-        FirebaseAuth.instance.currentUser?.uid != _uid) {
-      return;
-    }
-
-    setState(() {
-      _busy = true;
-      _status = '';
-    });
-
-    try {
-      if (remove) {
-        await SosTrustedContactService.clear();
-      } else {
-        await SosTrustedContactService.save(
-          contactUid: _controller.text.trim(),
-          phone: _phoneController.text.trim(),
-        );
-      }
-
-      if (!mounted) return;
-
-      setState(() {
-        _status = remove
-            ? 'Trusted contact link removed.'
-            : 'Emergency chat contact linked successfully.';
-      });
-    } catch (_) {
-      if (!mounted) return;
-
-      setState(() {
-        _status =
-            'Unable to complete the operation. '
-            'Check the account ID, phone number and approval.';
-      });
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
-    }
-  }
+  DateTime? _lastVerification;
+  bool get _sameUser =>
+      _uid != null && FirebaseAuth.instance.currentUser?.uid == _uid;
+  User? get _user => _sameUser ? FirebaseAuth.instance.currentUser : null;
+  bool get _verified => _user?.emailVerified == true;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _inbox;
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-    _phoneController.dispose();
+  void initState() {
+    super.initState();
+    if (_uid != null) _inbox = SosEmailContactService.inbox(_uid);
+  }
+
+  Future<void> _run(Future<String> Function() action) async {
+    if (_busy || !_sameUser) return;
+    setState(() {
+      _busy = true;
+      _status = '';
+    });
+    try {
+      final result = await action();
+      if (mounted && _sameUser) setState(() => _status = result);
+    } on FirebaseAuthException catch (e) {
+      if (mounted && _sameUser) {
+        setState(
+          () => _status = e.code == 'too-many-requests'
+              ? 'Too many email requests. Try again later.'
+              : 'Account check failed. Sign in again or retry.',
+        );
+      }
+    } catch (_) {
+      if (mounted && _sameUser) {
+        setState(
+          () => _status = 'Not confirmed. Check your connection and retry.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<String> _refresh() async {
+    await _user!.reload().timeout(const Duration(seconds: 8));
+    if (!_sameUser) throw StateError('Account changed');
+    await _user!.getIdToken(true).timeout(const Duration(seconds: 8));
+    return _verified
+        ? 'Email verified. Manage trusted contacts below.'
+        : 'Open the verification link in your email, then refresh.';
+  }
+
+  Future<String> _verification() async {
+    final last = _lastVerification;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 60)) {
+      return 'A link was requested recently. Check your inbox and spam folder.';
+    }
+    _lastVerification = DateTime.now();
+    await _user!.sendEmailVerification().timeout(const Duration(seconds: 10));
+    return 'Verification link requested. Open your email and return here to refresh. No SMS code is needed.';
+  }
+
+  Future<String> _request() async {
+    final email = widget.contactEmail!;
+    final linked = await SosEmailContactService.request(email);
+    return linked
+        ? 'Online contact approved and ready.'
+        : 'Request processed. Ask your contact to verify their email and open Online SOS setup to accept. If not registered or not verified, retry after setup.';
+  }
+
+  Future<String> _check() async =>
+      (await SosEmailContactService.resolve(widget.contactEmail)) != null
+      ? 'Online contact approved and ready.'
+      : 'Online approval not confirmed. SMS and calls remain available.';
+
+  Future<void> _decision(String ownerUid, String email, bool accept) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(
+          accept ? 'Accept trusted contact?' : 'Revoke / decline request?',
+        ),
+        content: Text(
+          accept
+              ? 'Allow $email to start SOS chats and share emergency updates with you. You can revoke this permission at any time.'
+              : 'Stop new online SOS messages and location updates for $email. Previous messages may remain accessible.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(accept ? 'Accept' : 'Revoke'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !_sameUser) return;
+    await _run(() async {
+      await SosEmailContactService.decide(ownerUid, accept);
+      return accept
+          ? 'Contact accepted. They can now start a shared SOS.'
+          : 'Permission revoked.';
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_sameUser) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Online SOS setup')),
+        body: const Center(child: Text('Sign in again.')),
+      );
+    }
+    final target = SosEmailContactService.normalize(widget.contactEmail ?? '');
+    final canRequest =
+        !_busy &&
+        _verified &&
+        target != null &&
+        target != SosEmailContactService.normalize(_user?.email ?? '');
     return Scaffold(
-      appBar: AppBar(title: const Text('Trusted SOS Contacts')),
+      appBar: AppBar(title: const Text('Online SOS setup')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            const Icon(Icons.verified_user_outlined, size: 64),
-            const SizedBox(height: 16),
-            Text(
-              'Secure Emergency Communication',
-              style: Theme.of(context).textTheme.titleLarge,
-              textAlign: TextAlign.center,
-            ),
+            const Icon(Icons.verified_user_outlined, size: 48),
             const SizedBox(height: 12),
             const Text(
-              'Approve only people you know and trust. '
-              'Confirm their SafeCity account ID directly.',
-              textAlign: TextAlign.center,
+              'Use your existing SafeCity account. No phone OTP or manual account ID is needed. Accept trusted contacts once, before an emergency.',
             ),
-            const SizedBox(height: 24),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    const Text('Your SafeCity ID'),
-                    const SizedBox(height: 8),
-                    SelectableText(_uid ?? 'Not signed in'),
-                    TextButton.icon(
-                      onPressed: _uid == null
-                          ? null
-                          : () async {
-                              await Clipboard.setData(
-                                ClipboardData(text: _uid),
-                              );
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Account ID copied'),
-                                ),
-                              );
-                            },
-                      icon: const Icon(Icons.copy),
-                      label: const Text('Copy ID'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 24),
-            TextField(
-              controller: _controller,
-              enabled: !_busy,
-              decoration: const InputDecoration(
-                labelText: 'Trusted person account ID',
-                prefixIcon: Icon(Icons.person_outline),
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: _busy ? null : () => _execute('approve'),
-              icon: const Icon(Icons.verified_user),
-              label: const Text('Approve Contact'),
-            ),
-            OutlinedButton(
-              onPressed: _busy ? null : () => _execute('check'),
-              child: const Text('Check Approval Status'),
-            ),
-            TextButton(
-              onPressed: _busy ? null : () => _execute('revoke'),
-              child: const Text('Revoke Approval'),
-            ),
-            const Divider(),
             const SizedBox(height: 12),
+            Text(_user?.email ?? 'No account email'),
+            Text(_verified ? 'Email verified' : 'Email not verified'),
+            if (!_verified)
+              FilledButton(
+                onPressed: _busy ? null : () => _run(_verification),
+                child: const Text('Send email verification link'),
+              ),
+            OutlinedButton(
+              onPressed: _busy ? null : () => _run(_refresh),
+              child: const Text('Refresh account status'),
+            ),
+            const Divider(height: 32),
             Text(
-              'Link My Emergency Contact',
+              'Your emergency contact',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(height: 8),
+            Text(
+              target ??
+                  'Add the contact’s registered email in SOS → Edit contact.',
+            ),
+            FilledButton(
+              onPressed: canRequest ? () => _run(_request) : null,
+              child: const Text('Request online connection'),
+            ),
+            OutlinedButton(
+              onPressed: canRequest ? () => _run(_check) : null,
+              child: const Text('Check approval'),
+            ),
+            const Divider(height: 32),
+            Text(
+              'Incoming trusted contact requests',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             const Text(
-              'Enter your emergency contact account ID above. '
-              'Your contact must approve your account first. '
-              'Use the same phone number saved in SOS settings.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _phoneController,
-              enabled: !_busy,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'Emergency contact phone',
-                prefixIcon: Icon(Icons.phone_outlined),
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: _busy ? null : () => _linkContact(),
-              icon: const Icon(Icons.link),
-              label: const Text('Link Emergency Contact'),
-            ),
-            TextButton(
-              onPressed: _busy ? null : () => _linkContact(remove: true),
-              child: const Text('Remove Linked Contact'),
+              'Accept only people you know. Acceptance enables online receiving for that account.',
             ),
             if (_busy) const LinearProgressIndicator(),
+            if (_status.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(_status),
+              ),
+            StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: _inbox,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Text(
+                    'Requests unavailable. Check your connection or rules deployment.',
+                  );
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final snap = snapshot.data!;
+                if (snap.metadata.isFromCache || snap.metadata.hasPendingWrites) {
+                  return const Text('Waiting for confirmed server requests.');
+                }
+                if (snap.docs.isEmpty) {
+                  return const Text('No incoming requests yet.');
+                }
+                return Column(
+                  children: [
+                    for (final doc in snap.docs) ...[
+                      Builder(
+                        builder: (context) {
+                          final data = doc.data();
+                          final email = (data['ownerEmail'] ?? '').toString();
+                          final status = (data['status'] ?? '').toString();
+                          final accepted = status == 'accepted';
+                          return Card(
+                            child: ListTile(
+                              title: Text(email),
+                              subtitle: Text(status),
+                              trailing: Wrap(
+                                spacing: 4,
+                                children: [
+                                  if (!accepted)
+                                    TextButton(
+                                      onPressed:
+                                          _busy ||
+                                              !_verified ||
+                                              data['recipientEmail'] !=
+                                                  _user?.email
+                                          ? null
+                                          : () =>
+                                                _decision(doc.id, email, true),
+                                      child: const Text('Accept'),
+                                    ),
+                                  if (status != 'revoked')
+                                    TextButton(
+                                      onPressed: _busy
+                                          ? null
+                                          : () =>
+                                                _decision(doc.id, email, false),
+                                      child: Text(
+                                        accepted ? 'Revoke' : 'Decline',
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
             const SizedBox(height: 16),
-            Text(_status, textAlign: TextAlign.center),
+            const Text(
+              'SMS and calling remain available without an online connection. Requests are shown in this screen; they do not send a separate email or push invitation.',
+            ),
           ],
         ),
       ),

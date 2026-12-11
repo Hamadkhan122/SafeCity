@@ -1,0 +1,232 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function member(c) { return signedIn() && request.auth.uid in c.participants; }
+    function owner(c) { return signedIn() && c.ownerId == request.auth.uid; }
+    function chatPath(id) { return /databases/$(database)/documents/sos_chats_v2/$(id); }
+    function phoneGrantPath(c) {
+      return /databases/$(database)/documents/sos_phone_permissions/$(c.contactUid)/owners/$(c.ownerId);
+    }
+    function phonePrefPath(c) {
+      return /databases/$(database)/documents/sos_phone_preferences/$(c.contactUid);
+    }
+    function phoneConsent(c) {
+      return c.contactUid is string &&
+        exists(phoneGrantPath(c)) && exists(phonePrefPath(c)) &&
+        get(phoneGrantPath(c)).data.allowed == true &&
+        get(phonePrefPath(c)).data.enabled == true &&
+        get(phoneGrantPath(c)).data.epoch == get(phonePrefPath(c)).data.epoch &&
+        get(phoneGrantPath(c)).data.phone == c.contactPhone &&
+        get(phonePrefPath(c)).data.phone == c.contactPhone &&
+        get(phoneGrantPath(c)).data.ownerPhone == c.ownerPhone;
+    }
+    function consent(c) {
+      return c.contactUid == null || (c.contactUid is string &&
+        (c.get('contactMode','manual') == 'phone' ? phoneConsent(c) :
+          exists(/databases/$(database)/documents/sos_contact_permissions/$(c.contactUid)/owners/$(c.ownerId))));
+    }
+    function freshPhoneConsent(c) {
+      return c.get('contactMode','manual') != 'phone' ||
+        (phoneConsent(c) && get(phoneGrantPath(c)).data.chatId == c.chatId &&
+          get(phoneGrantPath(c)).data.expiresAt > request.time);
+    }
+    function coords(d) {
+      return d.latitude is number && d.longitude is number &&
+        d.latitude >= -90 && d.latitude <= 90 &&
+        d.longitude >= -180 && d.longitude <= 180;
+    }
+    function coordsOrNull(d) {
+      return coords(d) || (d.latitude == null && d.longitude == null);
+    }
+    function validParticipants(c) {
+      return c.participants is list &&
+        ((c.contactUid == null && c.participants == [c.ownerId]) ||
+         (c.contactUid is string && c.contactUid != c.ownerId &&
+          c.participants == [c.ownerId, c.contactUid]));
+    }
+    function validText(t) { return t is string && t.size() > 0 && t.size() <= 4000; }
+
+    // Approval is created by the receiving account, not the sender.
+    match /sos_contact_permissions/{recipientUid}/owners/{ownerUid} {
+      allow get: if signedIn() && request.auth.uid in [recipientUid, ownerUid];
+      allow create: if signedIn() && request.auth.uid == recipientUid &&
+        ownerUid != recipientUid && request.resource.data.keys().hasOnly(['allowed']) &&
+        request.resource.data.allowed == true;
+      allow delete: if signedIn() && request.auth.uid == recipientUid;
+      allow update, list: if false;
+    }
+
+    // These documents are written only by the privileged, rate-limited Worker.
+    // Neither listing nor client creation/update is permitted.
+    match /sos_phone_permissions/{recipientUid}/owners/{ownerUid} {
+      allow get: if signedIn() && request.auth.uid in [recipientUid, ownerUid];
+      allow list, create, update, delete: if false;
+    }
+    match /sos_phone_preferences/{recipientUid} {
+      allow get: if signedIn() && (request.auth.uid == recipientUid ||
+        (exists(/databases/$(database)/documents/sos_phone_permissions/$(recipientUid)/owners/$(request.auth.uid)) &&
+         resource.data.enabled == true &&
+         resource.data.phone == get(/databases/$(database)/documents/sos_phone_permissions/$(recipientUid)/owners/$(request.auth.uid)).data.phone &&
+         resource.data.epoch == get(/databases/$(database)/documents/sos_phone_permissions/$(recipientUid)/owners/$(request.auth.uid)).data.epoch));
+      allow list, create, update, delete: if false;
+    }
+
+    // Server-created exact-email requests; only recipient can read or decide.
+    // Approval and revocation atomically reuse the existing SOS permission.
+    match /sos_email_requests/{recipientUid}/owners/{ownerUid} {
+      function permissionPath() {
+        return /databases/$(database)/documents/sos_contact_permissions/$(recipientUid)/owners/$(ownerUid);
+      }
+      allow get, list: if signedIn() && request.auth.uid == recipientUid;
+      allow create, delete: if false;
+      allow update: if signedIn() && request.auth.uid == recipientUid &&
+        recipientUid != ownerUid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+        ((request.resource.data.status == 'accepted' &&
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == resource.data.recipientEmail &&
+          existsAfter(permissionPath()) && getAfter(permissionPath()).data.allowed == true) ||
+         (request.resource.data.status == 'revoked' && !existsAfter(permissionPath())));
+    }
+
+    match /sos_chats_v2/{chatId} {
+      // Owner query and arrayContains participant query used by current app.
+      allow read: if owner(resource.data) || member(resource.data);
+      allow create: if signedIn() && owner(request.resource.data) &&
+        request.resource.data.chatId == chatId && validParticipants(request.resource.data) &&
+        consent(request.resource.data) && freshPhoneConsent(request.resource.data) &&
+        request.resource.data.get('contactMode','manual') in ['manual','phone'] && request.resource.data.active == true &&
+        request.resource.data.createdAt == request.time &&
+        ((coords(request.resource.data) && request.resource.data.locationUpdatedAt == request.time) ||
+         (request.resource.data.latitude == null && request.resource.data.longitude == null && request.resource.data.locationUpdatedAt == null)) &&
+        request.resource.data.lastMessageAt == request.time &&
+        validText(request.resource.data.lastMessage) && coordsOrNull(request.resource.data) &&
+        request.resource.data.keys().hasOnly([
+          'chatId','ownerId','ownerName','ownerPhone','contactUid','contactName','contactPhone',
+          'participants','active','reason','alertId','latitude','longitude','contactMode',
+          'locationUpdatedAt','createdAt','lastMessage','lastMessageAt']);
+      allow update: if member(resource.data) && resource.data.active == true &&
+        (messageSummary() || ownerLocation() || ownerEnd());
+      allow delete: if false;
+      function changedOnly(fields) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+      }
+      function messageSummary() {
+        return consent(resource.data) && changedOnly(['lastMessage','lastMessageAt']) &&
+          validText(request.resource.data.lastMessage) && request.resource.data.lastMessageAt == request.time;
+      }
+      function ownerLocation() {
+        return owner(resource.data) && consent(resource.data) &&
+          changedOnly(['latitude','longitude','locationUpdatedAt']) &&
+          coords(request.resource.data) && request.resource.data.locationUpdatedAt == request.time;
+      }
+      function ownerEnd() {
+        return owner(resource.data) && changedOnly(['active','endedAt','lastMessage','lastMessageAt']) &&
+          request.resource.data.active == false && request.resource.data.endedAt == request.time &&
+          request.resource.data.lastMessageAt == request.time && validText(request.resource.data.lastMessage);
+      }
+      match /messages/{messageId} {
+        function beforeChat() { return get(chatPath(chatId)).data; }
+        function afterChat() { return getAfter(chatPath(chatId)).data; }
+        function message() { return request.resource.data; }
+        function messageShape() {
+          return message().keys().hasOnly(['senderId','senderName','text','type','latitude','longitude','urgent','createdAt']) &&
+            message().senderName is string && validText(message().text) &&
+            message().createdAt == request.time &&
+            (!('urgent' in message()) || message().urgent is bool) &&
+            ((!('latitude' in message()) && !('longitude' in message())) || coords(message()));
+        }
+        function initialAlert() {
+          return !exists(chatPath(chatId)) && owner(afterChat()) && member(afterChat()) &&
+            afterChat().active == true && consent(afterChat()) &&
+            message().senderId == request.auth.uid && message().type == 'alert' &&
+            ((!('latitude' in message()) && !('longitude' in message())) || coords(message()));
+        }
+        function normalMessage() {
+          return exists(chatPath(chatId)) && member(beforeChat()) && member(afterChat()) &&
+            beforeChat().active == true && afterChat().active == true && consent(afterChat()) &&
+            message().senderId == request.auth.uid && message().type in ['text','location'] &&
+            (message().type != 'location' || coords(message()));
+        }
+        function endingMessage() {
+          return exists(chatPath(chatId)) && owner(beforeChat()) && member(beforeChat()) &&
+            beforeChat().active == true && afterChat().active == false &&
+            message().senderId == 'system' && message().senderName == 'SafeCity' && message().type == 'system';
+        }
+        allow read: if member(beforeChat());
+        allow create: if signedIn() && messageShape() && (initialAlert() || normalMessage() || endingMessage());
+        allow update, delete: if false;
+      }
+    }
+    // Legacy records are untrusted: quarantine, do not migrate automatically.
+    match /sos_chats/{document=**} { allow read, write: if false; }
+    match /sos_alerts/{document=**} { allow read, write: if false; }
+
+    // SOS alert metadata is private to its creator; the approved chat
+    // separately contains the location intended for the recipient.
+    match /sos_alerts_v2/{alertId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn() &&
+        request.resource.data.keys().hasAll(['alertId','userId','latitude','longitude','contactName','contactPhone','timestamp']) &&
+        request.resource.data.keys().hasOnly(['alertId','userId','latitude','longitude','contactName','contactPhone','timestamp']) &&
+        request.resource.data.alertId == alertId &&
+        request.resource.data.userId == request.auth.uid &&
+        coordsOrNull(request.resource.data) &&
+        (request.resource.data.contactName == null || request.resource.data.contactName is string) &&
+        request.resource.data.contactPhone is string &&
+        request.resource.data.timestamp == request.time;
+      allow update, delete: if false;
+    }
+    // Candidate non-SOS rules. Reports and incident notices are shared feeds.
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if signedIn() && request.auth.uid == uid;
+    }
+    match /reports/{reportId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+    match /meta/counters {
+      allow get: if signedIn();
+      allow create: if signedIn() &&
+        request.resource.data.keys().hasOnly(['reportCount']) &&
+        request.resource.data.reportCount is int && request.resource.data.reportCount == 1001;
+      allow update: if signedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reportCount']) &&
+        resource.data.reportCount is int && request.resource.data.reportCount is int &&
+        request.resource.data.reportCount == resource.data.reportCount + 1;
+      allow delete, list: if false;
+    }
+    match /notifications/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.keys().hasOnly(['userId','title','message','category','latitude','longitude','createdAt','isRead']) &&
+        validText(request.resource.data.title) && validText(request.resource.data.message) &&
+        validText(request.resource.data.category) && coords(request.resource.data) &&
+        request.resource.data.isRead == false;
+      allow update, delete: if false;
+    }
+
+    // Incident clearance and community voting.
+    match /incident_updates/{updateId} {
+      allow read: if signedIn();
+      allow create: if signedIn() &&
+        request.resource.data.keys().hasAll(['reportId','userId','vote','createdAt']) &&
+        request.resource.data.keys().hasOnly(['reportId','userId','vote','createdAt']) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.reportId is string &&
+        request.resource.data.reportId.size() > 0 &&
+        request.resource.data.reportId.matches('^[^/]+$') &&
+        request.resource.data.vote in ['cleared', 'still'] &&
+        request.resource.data.createdAt == request.time &&
+        exists(/databases/$(database)/documents/reports/$(request.resource.data.reportId)) &&
+        !(get(/databases/$(database)/documents/reports/$(request.resource.data.reportId)).data.get('status', 'Pending') in ['Rejected', 'Suspicious']);
+      allow update, delete: if false;
+    }
+    // Other paths remain denied.
+  }
+}
