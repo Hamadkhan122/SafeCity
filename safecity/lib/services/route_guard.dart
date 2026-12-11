@@ -59,6 +59,44 @@ class RouteGuard {
     return best;
   }
 
+  /// A candidate must originate near the requested position, reach the same
+  /// destination and still be usable from the latest position. Never reuse an
+  /// old alternative solely because its polyline happens to pass nearby.
+  static bool candidateCurrent({
+    required List<List<double>> route,
+    required List<double> requestedOrigin,
+    required List<double> current,
+    required List<double> destination,
+    required Duration age,
+  }) =>
+      route.length >= 2 &&
+      !age.isNegative &&
+      age <= const Duration(seconds: 60) &&
+      dist(requestedOrigin, current) <= offRouteMeters &&
+      dist(route.first, requestedOrigin) <= corridorMeters &&
+      dist(route.last, destination) <= offRouteMeters &&
+      distanceToRoute(route, current) <= corridorMeters;
+
+  /// Compare geometry, not provider text or ETA, when merging search results.
+  /// The tight tolerance only removes substantially identical paths.
+  static bool sameCandidatePath(List<List<double>> a, List<List<double>> b) {
+    if (a.length < 2 || b.length < 2) return false;
+    final al = length(a), bl = length(b);
+    if (al <= 0 || bl <= 0 || (al - bl).abs() > math.max(al, bl) * .03) {
+      return false;
+    }
+    if (dist(a.first, b.first) > 20 || dist(a.last, b.last) > 20) {
+      return false;
+    }
+    for (var i = 0; i <= 16; i++) {
+      if (distanceToRoute(b, pointAlong(a, al * i / 16)) > 15 ||
+          distanceToRoute(a, pointAlong(b, bl * i / 16)) > 15) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Distance from the user to the route (to detect "left the route").
   static double distanceToRoute(List<List<double>> route, List<double> me) {
     double best = double.infinity;

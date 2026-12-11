@@ -82,6 +82,7 @@ class DirectionsService {
     required double destLng,
     bool alternatives = false, // M5: ask for multiple routes
     List<List<double>> avoid = const [], // [lat, lng] incident hotspots
+    bool hazardPreview = false,
   }) async {
     if (_geo.configured) {
       return _geoDirections(
@@ -116,6 +117,12 @@ class DirectionsService {
                   },
                 )
                 .toList();
+            if (hazardPreview) {
+              if (kDebugMode) {
+                debugPrint('HAZARD_QA rawGoogle=${routes.length}');
+              }
+              return {'status': 'OK', 'routes': routes};
+            }
             return _completeGoogleRoutes(
               routes,
               originLat,
@@ -154,6 +161,14 @@ class DirectionsService {
         alternatives,
       );
       if (r != null) {
+        if (hazardPreview) {
+          if (kDebugMode) {
+            debugPrint(
+              'HAZARD_QA rawGoogleRoutes=${(r['routes'] as List).length}',
+            );
+          }
+          return r;
+        }
         return _completeGoogleRoutes(
           (r['routes'] as List).whereType<Map<String, dynamic>>().toList(),
           originLat,
@@ -166,7 +181,16 @@ class DirectionsService {
       }
     }
 
-    return _osrm(originLat, originLng, destLat, destLng, alternatives, avoid);
+    return _osrm(
+      originLat,
+      originLng,
+      destLat,
+      destLng,
+      alternatives,
+      avoid,
+      false,
+      hazardPreview,
+    );
   }
 
   /// Keep successful Google routes. Search the existing fallback only when
@@ -382,6 +406,7 @@ class DirectionsService {
     required double destLat,
     required double destLng,
     required List<List<double>> avoid,
+    bool hazardPreview = false,
   }) => _geo.configured
       ? _geoDirections(
           originLat,
@@ -392,7 +417,16 @@ class DirectionsService {
           avoid,
           forceDetour: true,
         )
-      : _osrm(originLat, originLng, destLat, destLng, true, avoid, true);
+      : _osrm(
+          originLat,
+          originLng,
+          destLat,
+          destLng,
+          true,
+          avoid,
+          true,
+          hazardPreview,
+        );
 
   static String _km(int m) =>
       m < 1000 ? "$m m" : "${(m / 1000).toStringAsFixed(1)} km";
@@ -492,6 +526,7 @@ class DirectionsService {
     bool alternatives, [
     List<List<double>> avoid = const [],
     bool forceWaypointSearch = false,
+    bool hazardPreview = false,
   ]) async {
     final first = await _osrmCall([
       [oLat, oLng],
@@ -508,6 +543,7 @@ class DirectionsService {
     final basePts = _decode(_poly(base));
     final samples = _sample(basePts, 100);
     final hazards = avoid.where(GeoapifyRouting.validPoint).toList();
+    final rawPreview = <Map<String, dynamic>>[...first];
     var kept = _mergeGeoCandidates([...first], hazards);
     bool hasClear() =>
         hazards.isNotEmpty && kept.any((r) => _avoidsGeoHazards(r, hazards));
@@ -527,8 +563,14 @@ class DirectionsService {
       }
       if (bi < 0 || bd > 300) continue; // not on this route
       final dir = _direction(samples, bi);
-      waypoints.add(_offset(h, dir, 500));
-      waypoints.add(_offset(h, dir, -500));
+      // The explicit second search should not simply repeat the first pass.
+      // Bounded waypoint requests; the actual returned road geometry is
+      // always checked by the caller against active incident corridors.
+      final offsets = forceWaypointSearch ? [300.0, 900.0] : [500.0];
+      for (final offset in offsets) {
+        waypoints.add(_offset(h, dir, offset));
+        waypoints.add(_offset(h, dir, -offset));
+      }
     }
     // 2. side routes at 1/3, 1/2, 2/3 of the way
     final baseMeters = _meters(base).toDouble();
@@ -546,6 +588,8 @@ class DirectionsService {
     }
 
     // ---- route through each waypoint (4 at a time) ----
+    // Preserve a bounded request count even during an explicit detour search.
+    if (waypoints.length > 12) waypoints.removeRange(12, waypoints.length);
     for (int start = 0; start < waypoints.length; start += 4) {
       if ((kept.length >= maxRoutes && (hazards.isEmpty || hasClear())) ||
           alternativeClock.elapsed >= _alternativeBudget) {
@@ -563,6 +607,9 @@ class DirectionsService {
         debugPrint("OSRM alternative batch: ${e.runtimeType}");
         break;
       }
+      if (hazardPreview) {
+        rawPreview.addAll(results.whereType<Map<String, dynamic>>());
+      }
       kept = _mergeGeoCandidates([
         ...kept,
         ...results.whereType<Map<String, dynamic>>(),
@@ -577,6 +624,12 @@ class DirectionsService {
         'hazards=${hazards.length} '
         'clear=${hazards.isEmpty ? "-" : kept.where((r) => _avoidsGeoHazards(r, hazards)).length}',
       );
+    }
+    if (hazardPreview) {
+      if (kDebugMode) {
+        debugPrint('HAZARD_QA rawOsrm=${rawPreview.length}');
+      }
+      return {'status': 'OK', 'routes': rawPreview};
     }
     return {"status": "OK", "routes": kept};
   }
