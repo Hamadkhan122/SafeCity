@@ -1,3 +1,4 @@
+import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 import '../services/performance_service.dart';
 import 'dart:io';
@@ -985,198 +986,54 @@ class _ReportScreenState extends State<ReportScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             child,
           ],
         ),
       );
 
-  Widget _hero() => Container(
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
-      color: _heroNavy,
-      borderRadius: BorderRadius.circular(23),
-    ),
-    child: Column(
+  Widget _hero() => _panel(
+    Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 43,
-              height: 43,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: .12),
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: const Icon(Icons.shield_outlined, color: Colors.white),
-            ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Make your city safer',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    'Report genuine incidents with live photo evidence and GPS.',
-                    style: TextStyle(
-                      color: Color(0xffC7D7EC),
-                      fontSize: 12,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 19),
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Report readiness',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-            Text(
-              '$_completedSteps of 4',
-              style: const TextStyle(
-                color: Color(0xffBFD3FF),
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 9),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: LinearProgressIndicator(
-            value: _completedSteps / 4,
-            minHeight: 6,
-            backgroundColor: Colors.white24,
-            color: const Color(0xff60A5FA),
+        Text(
+          'Report readiness: $_completedSteps of 4',
+          style: TextStyle(
+            color: _navy,
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
           ),
         ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          children: [
-            _stepChip('Category', _categoryChosen),
-            _stepChip('Details', _descriptionReady),
-            _stepChip('Location', _locationReady),
-            _stepChip('Photo', _photoReady),
-          ],
+        const SizedBox(height: 6),
+        Text(
+          'Complete the category, details, GPS and live photo. Stay at a safe distance.',
+          style: TextStyle(color: _muted, fontSize: 13),
+        ),
+        const SizedBox(height: 10),
+        LinearProgressIndicator(
+          value: _completedSteps / 4,
+          minHeight: 6,
+          backgroundColor: _border,
+          color: _blue,
         ),
       ],
     ),
   );
 
-  Widget _stepChip(String label, bool complete) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(
-        complete ? Icons.check_circle : Icons.radio_button_unchecked,
-        size: 15,
-        color: complete ? const Color(0xff6EE7B7) : Colors.white54,
-      ),
-      const SizedBox(width: 5),
-      Text(
-        label,
-        style: const TextStyle(color: Color(0xffDCE7F7), fontSize: 12),
-      ),
-    ],
-  );
-
-  Widget _categoryCards() => LayoutBuilder(
-    builder: (context, constraints) {
-      final width = constraints.maxWidth;
-      final columns = width < 270 ? 1 : 2;
-      return GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        padding: EdgeInsets.zero,
-        itemCount: _categories.length,
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          mainAxisSpacing: 9,
-          crossAxisSpacing: 9,
-          mainAxisExtent: 67,
-        ),
-        itemBuilder: (context, i) {
-          final (label, icon, color) = _categories[i];
-          final selected = _categoryChosen && selectedCategory == label;
-          return Semantics(
-            button: true,
-            selected: selected,
-            child: Material(
-              color: selected ? _selectedSurface : _cardColor,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(
-                  color: selected ? _blue : _border,
-                  width: selected ? 1.5 : 1,
-                ),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: loading || _picking || _photoChecking
-                    ? null
-                    : () => _chooseCategory(label),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      _iconTile(
-                        icon,
-                        _darkReport
-                            ? Color.lerp(color, Colors.white, .40)!
-                            : color,
-                        size: 34,
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          label,
-                          maxLines: 2,
-                          style: TextStyle(
-                            color: _navy,
-                            fontSize: 12,
-                            fontWeight: selected
-                                ? FontWeight.w800
-                                : FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      if (selected)
-                        Icon(Icons.check_circle, color: _blue, size: 15),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      );
+  Widget _categoryCards() => LabeledChoice(
+    label: 'Incident category',
+    showLabel: false, // Phase 45 polish: heading already visible
+    value: _categoryChosen ? selectedCategory : '',
+    options: {
+      '': 'Choose a category',
+      for (final entry in _categories) entry.$1: entry.$1,
     },
+    onChanged: loading || _picking || _photoChecking
+        ? null
+        : (value) {
+            if (value.isNotEmpty) _chooseCategory(value);
+          },
+    disabledValues: const {''},
   );
 
   Widget _description() => Column(
@@ -1650,7 +1507,7 @@ class _ReportScreenState extends State<ReportScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Report incident',
+                  'Report Incident',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,

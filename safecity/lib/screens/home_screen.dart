@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:geocoding/geocoding.dart';
 import 'settings_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:geolocator/geolocator.dart';
@@ -1325,12 +1326,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     _displayAreaSafety = _calculateAreaSafety();
-    return Scaffold(
-      backgroundColor: _surface,
-      body: _buildTabs(_homeBody()),
-      bottomNavigationBar: PremiumBottomNav(
-        currentIndex: currentIndex,
-        onTap: _goToTab,
+    // Phase 45 polish: adaptive status bar for Home and More.
+    // Child AppBars on Map/Report supply their own system overlay style.
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: (_isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+          .copyWith(statusBarColor: Colors.transparent),
+      child: Scaffold(
+        backgroundColor: _surface,
+        body: _buildTabs(_homeBody()),
+        bottomNavigationBar: PremiumBottomNav(
+          currentIndex: currentIndex,
+          onTap: _goToTab,
+        ),
       ),
     );
   }

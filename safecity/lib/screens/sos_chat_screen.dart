@@ -36,7 +36,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
   final _uid = FirebaseAuth.instance.currentUser?.uid;
   StreamSubscription<Position>? _posSub;
   bool get _dark => Theme.of(context).brightness == Brightness.dark;
-  bool _mapExpanded = true;
+  bool _mapExpanded = false;
   ThemeData get _theme => _dark ? AppTheme.dark : AppTheme.light;
   ColorScheme get _colors => _theme.colorScheme;
   Color get _muted => _colors.onSurfaceVariant;
@@ -731,7 +731,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
                 ),
                 if (canExpand)
                   IconButton(
-                    tooltip: showMap ? 'Collapse map' : 'Toggle map preview',
+                    tooltip: showMap ? 'Collapse map' : 'Show map preview',
                     onPressed: () =>
                         setState(() => _mapExpanded = !_mapExpanded),
                     icon: Icon(
@@ -744,7 +744,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
           ),
           if (showMap)
             SizedBox(
-              height: 110,
+              height: 140,
               child: _ChatMap(target: LatLng(lat, lng), name: name),
             ),
         ],
@@ -970,7 +970,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
     final replies = SosChatPresentation.replies(owner: owner, language: _lang);
     return Container(
       color: _colors.surface,
-      height: 52,
+      height: 52 * MediaQuery.textScalerOf(context).scale(14) / 14,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

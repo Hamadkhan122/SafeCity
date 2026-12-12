@@ -1,3 +1,4 @@
+import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -85,6 +86,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
     'Verified',
     'Rejected',
     'Pending',
+    'Partially Verified',
     'Resolved',
     'Other',
   ];
@@ -106,13 +108,36 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
     if (_reportsStream == null || _streamUid != uid) {
       _streamUid = uid;
       _filter = 'All';
-      _reportsStream = FirebaseFirestore.instance
-          .collection('reports')
-          .where('userId', isEqualTo: uid)
-          .orderBy('createdAt', descending: true)
-          .snapshots(includeMetadataChanges: true);
+      _reportsStream = _reportsQuery(
+        uid,
+      ).snapshots(includeMetadataChanges: true);
     }
     return _reportsStream!;
+  }
+
+  Query<Map<String, dynamic>> _reportsQuery(String uid) => FirebaseFirestore
+      .instance
+      .collection('reports')
+      .where('userId', isEqualTo: uid)
+      .orderBy('createdAt', descending: true);
+
+  Future<void> _refreshReports(String uid) async {
+    if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+    try {
+      await _reportsQuery(uid)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 12));
+    } catch (_) {
+      if (mounted && FirebaseAuth.instance.currentUser?.uid == uid) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Refresh unavailable. Existing reports may be saved data.',
+            ),
+          ),
+        );
+      }
+    }
   }
 
   String _status(Map<String, dynamic> data) {
@@ -198,75 +223,48 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
     ),
   );
 
-  Widget _metric(String label, int value, Color color) => Expanded(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '$value',
-          style: TextStyle(
-            color: color,
-            fontSize: 25,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          style: const TextStyle(color: Color(0xffC7D7EC), fontSize: 11),
-        ),
-      ],
-    ),
-  );
-
   Widget _overview(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
     bool cached,
   ) {
     final verified = docs.where((d) => _status(d.data()) == 'Verified').length;
     final rejected = docs.where((d) => _status(d.data()) == 'Rejected').length;
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xff081B35),
-        borderRadius: BorderRadius.circular(23),
-      ),
-      child: Column(
+    return _panel(
+      Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
-            children: [
-              Icon(
-                Icons.assignment_outlined,
-                color: Color(0xff93C5FD),
-                size: 21,
-              ),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Your reporting activity',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
+          Text(
+            'Your reporting activity',
+            style: TextStyle(
+              color: _ink,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 6),
           Text(
             cached
                 ? 'Showing saved data. Live updates may be unavailable.'
                 : 'Track your reports and AI verification results.',
-            style: const TextStyle(color: Color(0xffC7D7EC), fontSize: 12),
+            style: TextStyle(color: _muted, fontSize: 12),
           ),
-          const SizedBox(height: 20),
-          Row(
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 16,
+            runSpacing: 8,
             children: [
-              _metric('Total reports', docs.length, Colors.white),
-              _metric('Verified', verified, const Color(0xff6EE7B7)),
-              _metric('Rejected', rejected, const Color(0xffFCA5A5)),
+              Text(
+                'Total: ${docs.length}',
+                style: TextStyle(color: _ink, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                'Verified: $verified',
+                style: TextStyle(color: _statusColor('Verified')),
+              ),
+              Text(
+                'Rejected: $rejected',
+                style: TextStyle(color: _statusColor('Rejected')),
+              ),
             ],
           ),
         ],
@@ -274,30 +272,11 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
     );
   }
 
-  Widget _filtersRow() => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Row(
-      children: [
-        for (final filter in _filters)
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              label: Text(filter),
-              selected: _filter == filter,
-              showCheckmark: false,
-              selectedColor: _blue.withValues(alpha: .14),
-              backgroundColor: _card,
-              side: BorderSide(color: _filter == filter ? _blue : _line),
-              labelStyle: TextStyle(
-                color: _filter == filter ? _blue : _muted,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-              ),
-              onSelected: (_) => setState(() => _filter = filter),
-            ),
-          ),
-      ],
-    ),
+  Widget _filtersRow() => LabeledChoice(
+    label: 'Verification status',
+    value: _filter,
+    options: {for (final v in _filters) v: v == 'All' ? 'All statuses' : v},
+    onChanged: (v) => setState(() => _filter = v),
   );
 
   Widget _reportCard(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
@@ -470,55 +449,59 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
       final data = snapshot.data!;
       final docs = data.docs;
       final visible = docs.where((d) => _matches(d.data())).toList();
-      return ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-        itemCount: visible.isEmpty ? 2 : visible.length + 1,
-        itemBuilder: (context, index) {
-          if (index == 0) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 13),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _overview(docs, data.metadata.isFromCache),
-                  const SizedBox(height: 17),
-                  Text(
-                    'Report history',
-                    style: TextStyle(
-                      color: _ink,
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
+      return RefreshIndicator(
+        onRefresh: () => _refreshReports(uid),
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+          itemCount: visible.isEmpty ? 2 : visible.length + 1,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 13),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _overview(docs, data.metadata.isFromCache),
+                    const SizedBox(height: 17),
+                    Text(
+                      'Report history',
+                      style: TextStyle(
+                        color: _ink,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 7),
-                  _filtersRow(),
-                  const SizedBox(height: 6),
-                  Text(
-                    '${visible.length} of ${docs.length} reports',
-                    style: TextStyle(color: _muted, fontSize: 12),
-                  ),
-                ],
-              ),
+                    const SizedBox(height: 7),
+                    _filtersRow(),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${visible.length} of ${docs.length} reports',
+                      style: TextStyle(color: _muted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              );
+            }
+            if (visible.isEmpty) {
+              return _panel(
+                _empty(
+                  Icons.inbox_outlined,
+                  docs.isEmpty ? 'No reports yet' : 'No matching reports',
+                  docs.isEmpty
+                      ? (data.metadata.isFromCache
+                            ? 'No reports are available in the local cache.'
+                            : 'Reports you submit will appear here.')
+                      : 'Select another status to view more reports.',
+                ),
+              );
+            }
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _reportCard(visible[index - 1]),
             );
-          }
-          if (visible.isEmpty) {
-            return _panel(
-              _empty(
-                Icons.inbox_outlined,
-                docs.isEmpty ? 'No reports yet' : 'No matching reports',
-                docs.isEmpty
-                    ? (data.metadata.isFromCache
-                          ? 'No reports are available in the local cache.'
-                          : 'Reports you submit will appear here.')
-                    : 'Select another status to view more reports.',
-              ),
-            );
-          }
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _reportCard(visible[index - 1]),
-          );
-        },
+          },
+        ),
       );
     },
   );

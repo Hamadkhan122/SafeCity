@@ -1,3 +1,4 @@
+import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 import '../theme/app_theme.dart';
 // SafeCity - Community incident history and report details.
@@ -199,7 +200,12 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     'Road Damage',
     'Fight',
   ];
-  static const _statuses = ['All', 'Verified', 'Rejected'];
+  static const _statuses = [
+    'All',
+    'Verified',
+    'Partially Verified',
+    'Rejected',
+  ];
   static const _dates = ['All time', 'Today', 'This week', 'This month'];
   final _searchC = TextEditingController();
   late final Stream<User?> _authStream;
@@ -209,6 +215,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
   String _status = 'All';
   String _date = 'All time';
   String _query = '';
+  bool _filtersExpanded = false; // Phase 45 polish: compact filters
   Position? _me;
 
   @override
@@ -235,13 +242,33 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     if (_reportsStream == null || _streamUid != uid) {
       _streamUid = uid;
       // Preserve the existing reports query. Firestore rules remain authoritative.
-      _reportsStream = FirebaseFirestore.instance
-          .collection('reports')
-          .orderBy('createdAt', descending: true)
-          .limit(500)
-          .snapshots(includeMetadataChanges: true);
+      _reportsStream = _reportsQuery().snapshots(includeMetadataChanges: true);
     }
     return _reportsStream!;
+  }
+
+  Query<Map<String, dynamic>> _reportsQuery() => FirebaseFirestore.instance
+      .collection('reports')
+      .orderBy('createdAt', descending: true)
+      .limit(500);
+
+  Future<void> _refreshReports(String uid) async {
+    if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+    try {
+      await _reportsQuery()
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 12));
+    } catch (_) {
+      if (mounted && FirebaseAuth.instance.currentUser?.uid == uid) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Refresh unavailable. Existing reports may be saved data.',
+            ),
+          ),
+        );
+      }
+    }
   }
 
   bool _matches(Map<String, dynamic> d, String uid) {
@@ -253,6 +280,9 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     } else {
       if (_status == 'Rejected') return false;
       if (_status == 'Verified' && !_isVerified(status)) return false;
+      if (_status == 'Partially Verified' && status != 'Partially Verified') {
+        return false;
+      }
     }
     if (_category != 'All' && category != _category) return false;
     if (_date != 'All time') {
@@ -351,55 +381,34 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     ),
   );
 
-  Widget _chips(
-    _HistoryPalette p,
-    List<String> values,
-    String selected,
-    ValueChanged<String> onSelected,
-  ) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Row(
-      children: [
-        for (final v in values)
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              label: Text(v),
-              selected: v == selected,
-              showCheckmark: false,
-              selectedColor: p.blue.withValues(alpha: .14),
-              backgroundColor: p.card,
-              side: BorderSide(color: v == selected ? p.blue : p.line),
-              labelStyle: TextStyle(
-                color: v == selected ? p.blue : p.muted,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-              ),
-              onSelected: (_) => onSelected(v),
-            ),
-          ),
-      ],
-    ),
-  );
-
   Widget _filters(_HistoryPalette p) => _panel(
     p,
     Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Expanded(
-              child: Text(
-                'Filter incidents',
-                style: TextStyle(
-                  color: p.ink,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                ),
+            TextButton.icon(
+              onPressed: () =>
+                  setState(() => _filtersExpanded = !_filtersExpanded),
+              icon: Icon(_filtersExpanded ? Icons.expand_less : Icons.tune),
+              label: Text(_filtersExpanded ? 'Hide filters' : 'Show filters'),
+              style: TextButton.styleFrom(
+                foregroundColor: p.blue,
+                minimumSize: const Size(48, 48),
               ),
             ),
-            TextButton(onPressed: _reset, child: const Text('Reset')),
+            TextButton(
+              onPressed: _reset,
+              style: TextButton.styleFrom(
+                foregroundColor: p.blue,
+                minimumSize: const Size(48, 48),
+              ),
+              child: const Text('Reset'),
+            ),
           ],
         ),
         TextField(
@@ -430,10 +439,51 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 10),
-        _chips(p, _categories, _category, (v) => setState(() => _category = v)),
-        _chips(p, _statuses, _status, (v) => setState(() => _status = v)),
-        _chips(p, _dates, _date, (v) => setState(() => _date = v)),
+        if (_filtersExpanded) ...[
+          const SizedBox(height: 10),
+          LabeledChoice(
+            label: 'Category',
+            value: _category,
+            options: {
+              for (final v in _categories) v: v == 'All' ? 'All categories' : v,
+            },
+            onChanged: (v) => setState(() => _category = v),
+          ),
+          const SizedBox(height: 10),
+          LabeledChoice(
+            label: 'Verification status',
+            value: _status,
+            options: {
+              for (final v in _statuses)
+                v: switch (v) {
+                  'All' => 'All except rejected',
+                  'Verified' => 'Verified or partially verified',
+                  'Rejected' => 'My rejected reports',
+                  _ => v,
+                },
+            },
+            onChanged: (v) => setState(() => _status = v),
+          ),
+          const SizedBox(height: 10),
+          LabeledChoice(
+            label: 'Date range',
+            value: _date,
+            options: {for (final v in _dates) v: v},
+            onChanged: (v) => setState(() => _date = v),
+          ),
+        ] else ...[
+          const SizedBox(height: 8),
+          Text(
+            '${_category == 'All' ? 'All categories' : _category} · '
+            '${switch (_status) {
+              'All' => 'All except rejected',
+              'Verified' => 'Verified or partially verified',
+              'Rejected' => 'My rejected reports',
+              _ => _status,
+            }} · $_date',
+            style: TextStyle(color: p.muted, fontSize: 12),
+          ),
+        ],
         if (_status == 'Rejected') ...[
           const SizedBox(height: 8),
           Text(
@@ -460,87 +510,49 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     final verified = docs
         .where((d) => _isVerified((d.data()['status'] ?? '').toString()))
         .length;
-    Widget metric(String label, String value, Color c) => Expanded(
-      child: Column(
+    return _panel(
+      p,
+      Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            value,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            'Community activity',
             style: TextStyle(
-              color: c,
-              fontSize: 19,
-              fontWeight: FontWeight.w800,
+              color: p.ink,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: const TextStyle(color: Color(0xffC7D7EC), fontSize: 11),
-          ),
-        ],
-      ),
-    );
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xff081B35),
-        borderRadius: BorderRadius.circular(23),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.shield_outlined, color: Color(0xff93C5FD)),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Community activity',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             cached
                 ? 'Saved data • live updates unconfirmed'
                 : 'Latest reports matching your filters (up to 500 loaded).',
-            style: const TextStyle(color: Color(0xffC7D7EC), fontSize: 12),
+            style: TextStyle(color: p.muted, fontSize: 12),
           ),
-          const SizedBox(height: 18),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 18,
+            runSpacing: 8,
             children: [
-              metric(
-                'Reports',
-                cached && docs.isEmpty ? '—' : '${docs.length}',
-                Colors.white,
+              Text(
+                'Reports: ${cached && docs.isEmpty ? "—" : docs.length}',
+                style: TextStyle(color: p.ink, fontWeight: FontWeight.w700),
               ),
-              metric(
-                'Verified*',
-                cached && docs.isEmpty ? '—' : '$verified',
-                const Color(0xff6EE7B7),
+              Text(
+                'Verified*: ${cached && docs.isEmpty ? "—" : verified}',
+                style: TextStyle(color: p.green, fontWeight: FontWeight.w700),
               ),
-              metric(
-                'Most reported',
-                ranked.isEmpty
-                    ? '—'
-                    : '${ranked.first.key} (${ranked.first.value})',
-                const Color(0xffFCD34D),
+              Text(
+                'Most reported: ${ranked.isEmpty ? "—" : "${ranked.first.key} (${ranked.first.value})"}',
+                style: TextStyle(color: p.ink),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          const Text(
+          const SizedBox(height: 6),
+          Text(
             '*Includes partially verified reports.',
-            style: TextStyle(color: Color(0xffC7D7EC), fontSize: 10),
+            style: TextStyle(color: p.muted, fontSize: 11),
           ),
         ],
       ),
@@ -710,59 +722,63 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
       final cached =
           data.metadata.isFromCache || data.metadata.hasPendingWrites;
       final docs = data.docs.where((d) => _matches(d.data(), uid)).toList();
-      return CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: _summary(p, docs, cached),
+      return RefreshIndicator(
+        onRefresh: () => _refreshReports(uid),
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: _summary(p, docs, cached),
+              ),
             ),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: _filters(p),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: _filters(p),
+              ),
             ),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: Text(
-                'Report history${cached ? ' • saved data' : ''}',
-                style: TextStyle(
-                  color: p.ink,
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: Text(
+                  'Report history${cached ? ' • saved data' : ''}',
+                  style: TextStyle(
+                    color: p.ink,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ),
-          ),
-          if (docs.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: _state(
-                p,
-                Icons.search_off,
-                cached ? 'No matching saved reports' : 'No matching reports',
-                cached
-                    ? 'Live report data may be unavailable. Try again when connected.'
-                    : 'Try changing the category, status, date or search term.',
-                retry: _reset,
-                action: 'Reset filters',
-              ),
-            )
-          else
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-              sliver: SliverList.builder(
-                itemCount: docs.length,
-                itemBuilder: (_, i) => Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _reportCard(p, docs[i], uid),
+            if (docs.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _state(
+                  p,
+                  Icons.search_off,
+                  cached ? 'No matching saved reports' : 'No matching reports',
+                  cached
+                      ? 'Live report data may be unavailable. Try again when connected.'
+                      : 'Try changing the category, status, date or search term.',
+                  retry: _reset,
+                  action: 'Reset filters',
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                sliver: SliverList.builder(
+                  itemCount: docs.length,
+                  itemBuilder: (_, i) => Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _reportCard(p, docs[i], uid),
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       );
     },
   );
@@ -938,44 +954,16 @@ class IncidentDetailScreen extends StatelessWidget {
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  color: p
-                                      .category(category)
-                                      .withValues(alpha: .13),
-                                  borderRadius: BorderRadius.circular(13),
-                                ),
-                                child: Icon(
-                                  MyReportsScreen.categoryIcons[category] ??
-                                      Icons.report_problem,
-                                  color: p.category(category),
-                                ),
-                              ),
-                              const SizedBox(width: 11),
-                              Expanded(
-                                child: Text(
-                                  category,
-                                  style: TextStyle(
-                                    color: p.ink,
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Align(
-                                  alignment: Alignment.topRight,
-                                  child: _badge(status, p),
-                                ),
-                              ),
-                            ],
+                          Text(
+                            category,
+                            style: TextStyle(
+                              color: p.ink,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
+                          const SizedBox(height: 8),
+                          _badge(status, p),
                           if (d['isTest'] == true) ...[
                             const SizedBox(height: 8),
                             _meta(p, Icons.science_outlined, 'Test report'),
@@ -1045,28 +1033,16 @@ class IncidentDetailScreen extends StatelessWidget {
                               Icons.map_outlined,
                             ),
                             const SizedBox(height: 12),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: SizedBox(
-                                height: 180,
-                                child: GoogleMap(
-                                  initialCameraPosition: CameraPosition(
-                                    target: point,
-                                    zoom: 15.5,
-                                  ),
-                                  markers: {
-                                    Marker(
-                                      markerId: const MarkerId('incident'),
-                                      position: point,
-                                      infoWindow: InfoWindow(title: category),
-                                    ),
-                                  },
-                                  zoomControlsEnabled: false,
-                                  myLocationButtonEnabled: false,
-                                  mapToolbarEnabled: false,
-                                  liteModeEnabled: true,
-                                ),
-                              ),
+                            Text(
+                              address.isEmpty
+                                  ? 'Address not available'
+                                  : address,
+                              style: TextStyle(color: p.ink),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Open the live map to view the incident location.',
+                              style: TextStyle(color: p.muted, fontSize: 12),
                             ),
                             const SizedBox(height: 10),
                             SizedBox(

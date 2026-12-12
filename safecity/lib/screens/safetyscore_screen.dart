@@ -201,9 +201,13 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
             systemOverlayStyle: _dark
                 ? SystemUiOverlayStyle.light
                 : SystemUiOverlayStyle.dark,
-            title: const Text(
+            // Phase 45 polish: explicit title contrast
+            title: Text(
               'Safety Score',
-              style: TextStyle(fontWeight: FontWeight.w800),
+              style: TextStyle(
+                color: colors.onSurface,
+                fontWeight: FontWeight.w800,
+              ),
             ),
             actions: [
               IconButton(

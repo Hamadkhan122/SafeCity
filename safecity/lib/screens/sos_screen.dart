@@ -1,3 +1,4 @@
+import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 // SafeCity - SOS Emergency Screen (SRS 4.7: FR-SOS-01..03, SDD Function 9)
 // =====================================================
@@ -13,6 +14,7 @@ import '../theme/app_appearance.dart';
 // Dialer / SMS need the <queries> entries in AndroidManifest.xml (Android 11+).
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../widgets/geoapify_attribution.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -849,7 +851,20 @@ class _SosScreenState extends State<SosScreen> {
       child: Scaffold(
         backgroundColor: _theme.scaffoldBackgroundColor,
         appBar: AppBar(
-          title: const Text('Emergency SOS'),
+          // Phase 45 polish: adaptive emergency header
+          backgroundColor: _colors.surface,
+          foregroundColor: _colors.onSurface,
+          surfaceTintColor: Colors.transparent,
+          systemOverlayStyle: _dark
+              ? SystemUiOverlayStyle.light
+              : SystemUiOverlayStyle.dark,
+          title: Text(
+            'Emergency SOS',
+            style: TextStyle(
+              color: _colors.onSurface,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
           actions: [
             IconButton(
               tooltip: _dark ? 'Light mode' : 'Dark mode',
@@ -864,55 +879,33 @@ class _SosScreenState extends State<SosScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xff7F1D1D), Color(0xffB91C1C)],
-                  ),
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              _panel(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Row(
-                      children: [
-                        Icon(
-                          Icons.health_and_safety_outlined,
-                          color: Colors.white,
-                        ),
-                        SizedBox(width: 8),
-                        Text(
-                          'EMERGENCY ASSISTANCE',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       'Get help quickly',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: _colors.onSurface,
+                        fontSize: 21,
                         fontWeight: FontWeight.w800,
-                        fontSize: 24,
                       ),
                     ),
                     const SizedBox(height: 6),
-                    const Text(
+                    Text(
                       'Alert your saved contact with an SOS message and your current location when available.',
-                      style: TextStyle(color: Colors.white, height: 1.4),
+                      style: TextStyle(
+                        color: _colors.onSurfaceVariant,
+                        height: 1.4,
+                      ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 12),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
                         style: FilledButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: const Color(0xff991B1B),
+                          backgroundColor: const Color(0xffB91C1C),
+                          foregroundColor: Colors.white,
                           minimumSize: const Size(0, 58),
                         ),
                         onPressed:
@@ -941,9 +934,12 @@ class _SosScreenState extends State<SosScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'For immediate danger, call emergency services. SMS delivery is not guaranteed.',
-                      style: TextStyle(color: Colors.white, fontSize: 11),
+                      style: TextStyle(
+                        color: _colors.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
                     ),
                   ],
                 ),
@@ -961,21 +957,19 @@ class _SosScreenState extends State<SosScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final type in _emergencyTypes)
-                          ChoiceChip(
-                            label: Text(type),
-                            selected: _emergencyType == type,
-                            onSelected: busy
-                                ? null
-                                : (v) => setState(
-                                    () => _emergencyType = v ? type : null,
-                                  ),
-                          ),
-                      ],
+                    LabeledChoice(
+                      label: 'Emergency type (optional)',
+                      value: _emergencyType ?? '',
+                      options: {
+                        '': 'Not specified',
+                        for (final type in _emergencyTypes) type: type,
+                      },
+                      onChanged: busy
+                          ? null
+                          : (value) => setState(
+                              () =>
+                                  _emergencyType = value.isEmpty ? null : value,
+                            ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -1079,16 +1073,23 @@ class _SosScreenState extends State<SosScreen> {
                 ),
               ),
               _heading('Emergency helplines', 'Existing Pakistan helplines'),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  for (final h in _helplines)
-                    SizedBox(
-                      width: (MediaQuery.sizeOf(context).width - 42) / 2,
-                      child: _helplineButton(h),
-                    ),
-                ],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final two =
+                      constraints.maxWidth >= 340 &&
+                      MediaQuery.textScalerOf(context).scale(14) <= 16;
+                  final width = two
+                      ? (constraints.maxWidth - 8) / 2
+                      : constraints.maxWidth;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final h in _helplines)
+                        SizedBox(width: width, child: _helplineButton(h)),
+                    ],
+                  );
+                },
               ),
               _heading(
                 'Nearby help',
@@ -1294,7 +1295,7 @@ class _SosScreenState extends State<SosScreen> {
                 ],
               ),
             ),
-            const Icon(Icons.call_outlined, size: 16),
+            Icon(Icons.call_outlined, color: _colors.primary, size: 18),
           ],
         ),
       ),
@@ -1309,50 +1310,64 @@ class _SosScreenState extends State<SosScreen> {
   ) => Padding(
     padding: const EdgeInsets.only(bottom: 10),
     child: _panel(
-      Row(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(icon, color: _dark ? fallback.color : _colors.primary),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  type,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _colors.onSurfaceVariant,
-                  ),
+          Row(
+            children: [
+              Icon(icon, color: _dark ? fallback.color : _colors.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      type,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _colors.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      (place?['name'] ?? 'No result available').toString(),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      place == null
+                          ? 'Helpline ${fallback.number}'
+                          : _distanceText(place),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
-                Text(
-                  (place?['name'] ?? 'No result available').toString(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                Text(
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => _callPlace(place, fallback),
+                icon: const Icon(Icons.call_outlined),
+                label: Text(
                   place == null
-                      ? 'Helpline ${fallback.number}'
-                      : _distanceText(place),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _colors.onSurfaceVariant,
-                  ),
+                      ? 'Call helpline ${fallback.number}'
+                      : 'Call nearby help',
                 ),
-              ],
-            ),
+              ),
+              if (place != null)
+                TextButton.icon(
+                  onPressed: () => _openOnMap(place),
+                  icon: const Icon(Icons.directions_outlined),
+                  label: const Text('Directions'),
+                ),
+            ],
           ),
-          IconButton(
-            tooltip: 'Call',
-            onPressed: () => _callPlace(place, fallback),
-            icon: const Icon(Icons.call_outlined),
-          ),
-          if (place != null)
-            IconButton(
-              tooltip: 'Directions',
-              onPressed: () => _openOnMap(place),
-              icon: const Icon(Icons.directions_outlined),
-            ),
         ],
       ),
     ),
