@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/settings_service.dart';
+import '../services/route_demo_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import 'ai_test_lab_screen.dart';
@@ -415,6 +416,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const CrashlyticsConsentTile(),
                     const PerformanceConsentTile(),
                   ]),
+                  ValueListenableBuilder<DemoAccessState>(
+                    valueListenable: RouteDemoAccess.state,
+                    builder: (context, access, _) {
+                      if (!access.authorized) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _section(
+                            'Authorized testing',
+                            'Local route simulation',
+                          ),
+                          _group([
+                            _switch(
+                              Icons.science_outlined,
+                              _colors.primary,
+                              'Demo Mode',
+                              access.enabled
+                                  ? 'ON · Local test incidents only. Switch off when done.'
+                                  : 'OFF · Enable the Route Test Lab for this session',
+                              access.enabled,
+                              access.checking && !access.enabled
+                                  ? null
+                                  : (value) async {
+                                      final ok =
+                                          await RouteDemoAccess.setEnabled(
+                                            value,
+                                          );
+                                      if (!context.mounted || ok) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Demo access could not be verified. Check your connection and sign in again.',
+                                          ),
+                                        ),
+                                      );
+                                    },
+                            ),
+                          ]),
+                        ],
+                      );
+                    },
+                  ),
                   _section('General', 'Tools and app information'),
                   _group([
                     _tile(

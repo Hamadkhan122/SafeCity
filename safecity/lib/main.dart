@@ -13,6 +13,7 @@ import 'services/sos_push_navigation.dart';
 import 'services/analytics_service.dart';
 import 'services/crashlytics_service.dart';
 import 'services/performance_service.dart';
+import 'services/route_demo_access.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +28,7 @@ void main() async {
   AccidentDetectionService.init();
 
   runApp(const SafeCityApp());
+  RouteDemoAccess.init();
   SosPushService.init();
   SosPushNavigation.init();
   // Pop-up incident alerts through native service.

@@ -26,6 +26,8 @@ import '../services/share_service.dart';
 import '../services/incident_status_service.dart';
 import '../services/route_guard.dart';
 import '../services/route_test_service.dart';
+import '../services/route_demo_policy.dart';
+import '../services/route_demo_access.dart';
 import 'sos_screen.dart';
 import '../services/analytics_service.dart';
 import 'package:flutter/foundation.dart' show Factory, kDebugMode, setEquals;
@@ -224,8 +226,7 @@ class _MapScreenState extends State<MapScreen> {
   DateTime _lastAutoReroute = DateTime(2000);
   bool testMode = false;
 
-  static const bool _allowRouteTests =
-      kDebugMode && bool.fromEnvironment('SAFECITY_ROUTE_TESTS');
+  bool get _allowRouteTests => RouteDemoAccess.enabled;
 
   bool _reportsReady = false;
   bool _clearanceAvailable = false;
@@ -272,6 +273,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void initState() {
     super.initState();
+    RouteDemoAccess.state.addListener(_onDemoAccessChanged);
     _heatmapMode = widget.heatmapRequest > 0;
     if (_heatmapMode) {
       AnalyticsService.log(AnalyticsEvent.heatmapViewed);
@@ -349,6 +351,7 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   void dispose() {
+    RouteDemoAccess.state.removeListener(_onDemoAccessChanged);
     _heatmapTimer?.cancel();
     _gpsRefreshTimer?.cancel();
     _searchDebounce?.cancel();
@@ -539,7 +542,7 @@ class _MapScreenState extends State<MapScreen> {
   void _applyIncidentStatus() {
     incidents = IncidentStatusService.applyStatus([
       ..._rawIncidents,
-      ..._localTestIncidents,
+      if (_allowRouteTests) ..._localTestIncidents,
     ], _votes);
     _clearedIds = {
       for (final i in _rawIncidents)
@@ -1854,6 +1857,7 @@ class _MapScreenState extends State<MapScreen> {
   // In-app navigation (Start / Cancel) — replaces external Google Maps launch
   // ===============================
   void startNavigation({bool simulate = false}) {
+    if (simulate && !_allowRouteTests) return;
     if (isNavigating ||
         destinationLatLng == null ||
         routeOptions.isEmpty ||
@@ -2740,10 +2744,26 @@ class _MapScreenState extends State<MapScreen> {
   // ===============================
   // Route Test mode (fake scenarios + drive simulator)
   // ===============================
+  void _onDemoAccessChanged() {
+    if (!mounted) return;
+    if (!_allowRouteTests && (_simulating || _localTestIncidents.isNotEmpty)) {
+      // Invalidate outstanding routing requests and restore actual GPS.
+      cancelNavigation();
+      return;
+    }
+    setState(() {
+      if (!_allowRouteTests) testMode = false;
+    });
+  }
+
   void _startSimulation() {
-    if (routeOptions.isEmpty) return;
+    if (!_allowRouteTests || routeOptions.isEmpty) return;
     _simMeters = 0;
     _simTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && !_allowRouteTests) {
+        cancelNavigation();
+        return;
+      }
       if (!mounted || !isNavigating || routeOptions.isEmpty) {
         _stopSimulation();
         return;
@@ -2786,65 +2806,116 @@ class _MapScreenState extends State<MapScreen> {
     _simTimer = null;
   }
 
-  /// Local-only demo incident; never writes a fake Verified report to Firebase.
-  Future<void> _addTestIncidentAhead(double aheadMeters) async {
-    if (!_allowRouteTests || routeOptions.isEmpty) {
-      _mapSnack('First draw a route.');
+  /// Local-only demo incidents. Validate the entire batch before inserting.
+  Future<void> _addTestIncidentsAhead(List<double> distances) async {
+    if (!_allowRouteTests || !mounted) return;
+    if (!_simulating || !isNavigating || routeOptions.isEmpty) {
+      _mapSnack('Start simulated driving before adding test incidents.');
+      return;
+    }
+    final position = currentPosition;
+    if (position == null) {
+      _mapSnack('Wait for the simulated position to update.');
       return;
     }
     final pts = _routePts(selectedRouteIndex);
-    final from = currentPosition == null
-        ? 0.0
-        : RouteGuard.project(
-                pts,
-                _positionPoint(currentPosition!),
-              )?.alongMeters ??
-              0.0;
-    final target = math.min(from + aheadMeters, RouteGuard.length(pts));
-    if (target - from < 30) {
-      _mapSnack('Not enough route remaining for the demo.');
+    final from = RouteGuard.project(pts, _positionPoint(position));
+    if (from == null || from.sideMeters > RouteGuard.offRouteMeters) {
+      _mapSnack('Current simulated position is not on the selected route.');
       return;
     }
-    final p = RouteGuard.pointAlong(pts, target);
-    await _addTestIncidentAt(LatLng(p[0], p[1]));
+    final targets = RouteDemoPolicy.targets(
+      distances: distances,
+      from: from.alongMeters,
+      routeLength: RouteGuard.length(pts),
+      existingCount: _localTestIncidents.length,
+    );
+    if (targets == null) {
+      _mapSnack(
+        'Use distinct distances of at least 30 m within the remaining route. Maximum 12 local incidents. No incidents added.',
+      );
+      return;
+    }
+    final points = targets.map((target) {
+      final p = RouteGuard.pointAlong(pts, target);
+      return LatLng(p[0], p[1]);
+    }).toList();
+    _insertLocalTestIncidents(points);
   }
 
   Future<void> _addTestIncidentAt(LatLng p) async {
-    if (!_allowRouteTests) return;
+    if (!_allowRouteTests || !mounted) return;
     if (!_simulating) {
       _mapSnack('Start simulated driving before adding a local demo incident.');
       return;
     }
-    final id = 'local-test-${DateTime.now().microsecondsSinceEpoch}';
-    _localTestIncidents.add(
-      IncidentModel(
-        id: id,
-        reportId: id,
-        category: _testCategory,
-        description: 'Local demo only',
-        latitude: p.latitude,
-        longitude: p.longitude,
-        address: 'Test scenario',
-        gpsAccuracy: 5,
-        imageUrl: '',
-        status: 'Verified',
-        createdAt: DateTime.now(),
-        isTest: true,
-      ),
-    );
+    _insertLocalTestIncidents([p]);
+  }
+
+  void _insertLocalTestIncidents(List<LatLng> points) {
+    if (!_allowRouteTests || !mounted || !_simulating || points.isEmpty) {
+      return;
+    }
+    if (_localTestIncidents.length + points.length >
+        RouteDemoPolicy.maxIncidents) {
+      _mapSnack('Maximum 12 local incidents. Clear test incidents first.');
+      return;
+    }
+    final now = DateTime.now();
+    for (var index = 0; index < points.length; index++) {
+      final p = points[index];
+      final id = 'local-test-${now.microsecondsSinceEpoch}-$index';
+      _localTestIncidents.add(
+        IncidentModel(
+          id: id,
+          reportId: id,
+          category: _testCategory,
+          description: 'Local demo only',
+          latitude: p.latitude,
+          longitude: p.longitude,
+          address: 'Test scenario',
+          gpsAccuracy: 5,
+          imageUrl: '',
+          status: 'Verified',
+          createdAt: now,
+          isTest: true,
+        ),
+      );
+    }
+    // A changed demo scenario must not reuse a stale alternative proposal.
+    _resetProposal();
+    _hazardSearchAttempts.clear();
     _applyIncidentStatus();
     _rebuildAllMarkers();
-    _mapSnackFloating('Local TEST $_testCategory created. Nothing uploaded.');
+    _mapSnackFloating(
+      '${points.length} local TEST $_testCategory incident(s) added. Nothing uploaded.',
+    );
   }
 
   Future<void> _clearMyTestIncidents() async {
+    if (!_allowRouteTests || !mounted) return;
     _localTestIncidents.clear();
+    _resetProposal();
+    _hazardSearchAttempts.clear();
     _applyIncidentStatus();
     _rebuildAllMarkers();
     _mapSnackFloating('Local test incidents removed.');
   }
 
   void _showTestPanel() {
+    if (!_allowRouteTests || !mounted) return;
+    String distanceChoice = '400';
+    String customDistances = '1000, 5000';
+    final position = currentPosition;
+    final route = routeOptions.isEmpty
+        ? <List<double>>[]
+        : _routePts(selectedRouteIndex);
+    final projection = position == null
+        ? null
+        : RouteGuard.project(route, _positionPoint(position));
+    final remaining = projection == null
+        ? null
+        : RouteGuard.length(route) - projection.alongMeters;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2854,112 +2925,217 @@ class _MapScreenState extends State<MapScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (c) => StatefulBuilder(
-        builder: (c, setSheet) {
-          final colors = Theme.of(c).colorScheme;
-          Widget btn(IconData icon, String text, VoidCallback? onTap) =>
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: colors.onSurface,
-                      side: BorderSide(color: colors.outline),
-                      alignment: Alignment.centerLeft,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
+      builder: (c) => ValueListenableBuilder<DemoAccessState>(
+        valueListenable: RouteDemoAccess.state,
+        builder: (c, access, _) {
+          if (!access.enabled || !_allowRouteTests) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Demo mode is off or access is unavailable.'),
+                    TextButton(
+                      onPressed: () => Navigator.pop(c),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+          return StatefulBuilder(
+            builder: (c, setSheet) {
+              final colors = Theme.of(c).colorScheme;
+              Widget btn(IconData icon, String text, VoidCallback? onTap) =>
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: colors.onSurface,
+                          side: BorderSide(color: colors.outline),
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                        ),
+                        onPressed: onTap,
+                        icon: Icon(icon),
+                        label: Text(text),
                       ),
                     ),
-                    onPressed: onTap,
-                    icon: Icon(icon),
-                    label: Text(text),
+                  );
+              return SafeArea(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    4,
+                    16,
+                    8 + MediaQuery.viewInsetsOf(c).bottom,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "Authorized Route Test Lab",
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Local demo incidents only. No Firebase writes. Use while stationary.',
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: testMode,
+                        title: Text(
+                          "Long-press map = add test incident",
+                          style: TextStyle(color: colors.onSurface),
+                        ),
+                        onChanged: (v) {
+                          if (!_allowRouteTests || !mounted) return;
+                          setState(() => testMode = v);
+                          setSheet(() {});
+                        },
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final cat in RouteTestService.categories)
+                            ChoiceChip(
+                              label: Text(cat),
+                              selected: _testCategory == cat,
+                              onSelected: (_) {
+                                if (!_allowRouteTests || !mounted) return;
+                                setState(() => _testCategory = cat);
+                                setSheet(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Incident distance ahead (along route)',
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (remaining != null)
+                        Text(
+                          'Remaining at panel open: ${(remaining / 1000).toStringAsFixed(2)} km. Rechecked when adding.',
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                      Text(
+                        '${_localTestIncidents.length} / ${RouteDemoPolicy.maxIncidents} local test incidents',
+                      ),
+                      DropdownButton<String>(
+                        isExpanded: true,
+                        value: distanceChoice,
+                        items: const [
+                          DropdownMenuItem(value: '100', child: Text('100 m')),
+                          DropdownMenuItem(value: '400', child: Text('400 m')),
+                          DropdownMenuItem(value: '1000', child: Text('1 km')),
+                          DropdownMenuItem(value: '5000', child: Text('5 km')),
+                          DropdownMenuItem(
+                            value: '10000',
+                            child: Text('10 km'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'custom',
+                            child: Text('Custom / multiple distances'),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            setSheet(() => distanceChoice = value);
+                          }
+                        },
+                      ),
+                      if (distanceChoice == 'custom') ...[
+                        TextFormField(
+                          initialValue: customDistances,
+                          decoration: const InputDecoration(
+                            labelText: 'Distances in meters',
+                            hintText: '400, 1000, 5000',
+                            helperText:
+                                'Separate multiple distances with commas.',
+                            helperMaxLines: 2,
+                          ),
+                          keyboardType: TextInputType.text,
+                          onChanged: (value) =>
+                              setSheet(() => customDistances = value),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      btn(
+                        Icons.add_location_alt,
+                        'Add local test $_testCategory incident(s)',
+                        !_simulating ||
+                                RouteDemoPolicy.parseDistances(
+                                      distanceChoice == 'custom'
+                                          ? customDistances
+                                          : distanceChoice,
+                                    ) ==
+                                    null
+                            ? null
+                            : () {
+                                final distances =
+                                    RouteDemoPolicy.parseDistances(
+                                      distanceChoice == 'custom'
+                                          ? customDistances
+                                          : distanceChoice,
+                                    );
+                                if (distances == null) {
+                                  return;
+                                }
+                                Navigator.pop(c);
+                                unawaited(_addTestIncidentsAhead(distances));
+                              },
+                      ),
+                      btn(
+                        _simulating ? Icons.stop : Icons.directions_car,
+                        _simulating
+                            ? "Stop simulated drive"
+                            : "Start simulated drive (40 km/h)",
+                        () {
+                          if (!_allowRouteTests || !mounted) return;
+                          Navigator.pop(c);
+                          if (_simulating) {
+                            cancelNavigation();
+                          } else if (routeOptions.isEmpty) {
+                            _mapSnack("First draw a route.");
+                          } else {
+                            startNavigation(simulate: true);
+                          }
+                        },
+                      ),
+                      btn(
+                        Icons.check_circle,
+                        "Mark my test incidents cleared",
+                        () {
+                          Navigator.pop(c);
+                          _clearMyTestIncidents();
+                        },
+                      ),
+                    ],
                   ),
                 ),
               );
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    "Route Test mode",
-                    style: TextStyle(
-                      color: colors.onSurface,
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Local demo incidents only. No Firebase writes. Use while stationary.',
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: testMode,
-                    title: Text(
-                      "Long-press map = add test incident",
-                      style: TextStyle(color: colors.onSurface),
-                    ),
-                    onChanged: (v) {
-                      setState(() => testMode = v);
-                      setSheet(() {});
-                    },
-                  ),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final cat in RouteTestService.categories)
-                        ChoiceChip(
-                          label: Text(cat),
-                          selected: _testCategory == cat,
-                          onSelected: (_) {
-                            setState(() => _testCategory = cat);
-                            setSheet(() {});
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  btn(
-                    Icons.add_location_alt,
-                    "Add test $_testCategory 400 m ahead on my route",
-                    () {
-                      Navigator.pop(c);
-                      _addTestIncidentAhead(400);
-                    },
-                  ),
-                  btn(
-                    _simulating ? Icons.stop : Icons.directions_car,
-                    _simulating
-                        ? "Stop simulated drive"
-                        : "Start simulated drive (40 km/h)",
-                    () {
-                      Navigator.pop(c);
-                      if (_simulating) {
-                        cancelNavigation();
-                      } else if (routeOptions.isEmpty) {
-                        _mapSnack("First draw a route.");
-                      } else {
-                        startNavigation(simulate: true);
-                      }
-                    },
-                  ),
-                  btn(Icons.check_circle, "Mark my test incidents cleared", () {
-                    Navigator.pop(c);
-                    _clearMyTestIncidents();
-                  }),
-                ],
-              ),
-            ),
+            },
           );
         },
       ),
@@ -2967,6 +3143,7 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void cancelNavigation() {
+    testMode = false;
     _navigationGeneration++;
     _resetProposal();
     _localTestIncidents.clear();
@@ -2978,6 +3155,11 @@ class _MapScreenState extends State<MapScreen> {
     _navigationSub?.cancel();
     _navigationSub = null;
     _stopSimulation();
+    if (wasSimulation) {
+      _locationFresh = false;
+      currentPosition = null;
+      meMarker = null;
+    }
     _hazard = null;
     _ignoredHazards.clear();
     _hazardSearchAttempts.clear();
@@ -3074,6 +3256,10 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _shareLocation() async {
+    if (_simulating || !_locationFresh) {
+      _mapSnack('Real GPS is required to share your location.');
+      return;
+    }
     if (currentPosition == null) return;
 
     if (!mounted) return;
