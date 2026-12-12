@@ -1,3 +1,5 @@
+import '../widgets/appearance_settings.dart';
+import '../theme/app_appearance.dart';
 import 'dart:async';
 
 import '../services/sos_push_service.dart';
@@ -23,7 +25,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _busy = false;
   String? _error;
   ThemeData get _theme => _dark ? AppTheme.dark : AppTheme.light;
@@ -272,7 +274,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           actions: [
             IconButton(
               tooltip: _dark ? 'Light mode' : 'Dark mode',
-              onPressed: () => setState(() => _dark = !_dark),
+              onPressed: () => AppAppearance.toggle(context),
               icon: Icon(
                 _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
               ),
@@ -328,6 +330,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ]),
                   ],
+                  _section('Appearance', 'Theme and readability'),
+                  const AppearanceSettings(),
+                  const SizedBox(height: 16),
                   _section('Safety', 'Detection and emergency response'),
                   _group([
                     _switch(

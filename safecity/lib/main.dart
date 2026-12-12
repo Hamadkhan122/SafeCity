@@ -1,3 +1,4 @@
+import 'theme/app_appearance.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 
@@ -19,6 +20,7 @@ void main() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
   await AppSettings.load();
+  await AppAppearance.load();
   await AnalyticsService.init();
   await CrashlyticsService.init();
   await PerformanceService.init();
@@ -36,17 +38,32 @@ class SafeCityApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      navigatorKey: AccidentDetectionService.navigatorKey,
-      title: 'SafeCity',
-
-      // Centralized Theme System
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.light,
-
-      home: const SplashScreen(),
+    return ValueListenableBuilder<AppearancePreferences>(
+      valueListenable: AppAppearance.preferences,
+      builder: (context, appearance, _) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        navigatorKey: AccidentDetectionService.navigatorKey,
+        title: 'SafeCity',
+        theme: AppTheme.light,
+        darkTheme: AppTheme.dark,
+        themeMode: appearance.mode,
+        themeAnimationDuration: Duration.zero,
+        builder: (context, child) {
+          final media = MediaQuery.of(context);
+          return MediaQuery(
+            data: media.copyWith(
+              textScaler: appearance.percent == 100
+                  ? media.textScaler
+                  : AppearanceTextScaler(
+                      media.textScaler,
+                      appearance.percent / 100,
+                    ),
+            ),
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
+        home: const SplashScreen(),
+      ),
     );
   }
 }

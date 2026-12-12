@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import '../services/performance_service.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -143,7 +144,7 @@ class _MapScreenState extends State<MapScreen> {
   int _routeRequest = 0;
   int _navigationGeneration = 0;
   bool _showEmergencyPlaces = true;
-  bool _darkMap = false;
+  bool get _darkMap => Theme.of(context).brightness == Brightness.dark;
   bool get _searchActive =>
       _searchFocus.hasFocus || searchController.text.trim().isNotEmpty;
 
@@ -206,7 +207,10 @@ class _MapScreenState extends State<MapScreen> {
 
   static const Color _mapNavy = Color(0xff081B35);
   static const Color _mapBlue = Color(0xff2563EB);
-  static const Color _mapMuted = Color(0xff64748B);
+  ColorScheme get _mapColors => Theme.of(context).colorScheme;
+  Color get _mapMuted => _mapColors.onSurfaceVariant;
+  Color get _mapInk => _mapColors.onSurface;
+  Color get _mapSurface => _mapColors.surface;
   String _testCategory = "Fire";
   Timer? _simTimer;
   double _simMeters = 0;
@@ -243,6 +247,7 @@ class _MapScreenState extends State<MapScreen> {
     super.initState();
     _searchFocus.addListener(_onSearchFocusChanged);
     _loadCustomIcons();
+    unawaited(_loadNightMapStyle());
     _listenIncidents();
     if (_usesDashboard) {
       _syncDashboardPosition();
@@ -289,23 +294,19 @@ class _MapScreenState extends State<MapScreen> {
       '[{"featureType":"poi","stylers":[{"visibility":"off"}]},{"featureType":"transit","stylers":[{"visibility":"off"}]},{"featureType":"road","elementType":"geometry","stylers":[{"saturation":-35}]},{"featureType":"water","elementType":"geometry","stylers":[{"color":"#B9DDF3"}]},{"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#F1F4F8"}]}]';
   String? _nightMapStyle;
 
-  Future<void> _toggleMapStyle() async {
-    if (_darkMap) {
-      setState(() => _darkMap = false);
-      return;
-    }
+  Future<void> _loadNightMapStyle() async {
     try {
-      final style =
-          _nightMapStyle ??
-          await rootBundle.loadString('assets/map_styles/night_style.json');
-      if (!mounted) return;
-      setState(() {
-        _nightMapStyle = style;
-        _darkMap = true;
-      });
+      final style = await rootBundle.loadString(
+        'assets/map_styles/night_style.json',
+      );
+      if (mounted) setState(() => _nightMapStyle = style);
     } catch (_) {
-      _mapSnack('Dark map style unavailable.');
+      // Optional bundled style; the map remains usable.
     }
+  }
+
+  void _toggleMapStyle() {
+    unawaited(AppAppearance.toggle(context));
   }
 
   @override
@@ -1031,7 +1032,7 @@ class _MapScreenState extends State<MapScreen> {
     try {
       chosen = await showModalBottomSheet<Map<String, dynamic>>(
         context: context,
-        backgroundColor: Colors.white,
+        backgroundColor: _mapSurface,
         builder: (c) => SafeArea(
           child: ListView(
             shrinkWrap: true,
@@ -1490,7 +1491,7 @@ class _MapScreenState extends State<MapScreen> {
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
-        backgroundColor: Colors.white,
+        backgroundColor: _mapSurface,
         showDragHandle: true,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -1514,8 +1515,8 @@ class _MapScreenState extends State<MapScreen> {
                     Expanded(
                       child: Text(
                         title,
-                        style: const TextStyle(
-                          color: _mapNavy,
+                        style: TextStyle(
+                          color: _mapInk,
                           fontSize: 21,
                           fontWeight: FontWeight.w800,
                         ),
@@ -1527,7 +1528,7 @@ class _MapScreenState extends State<MapScreen> {
                   const SizedBox(height: 12),
                   Text(
                     subtitle,
-                    style: const TextStyle(color: _mapMuted, height: 1.45),
+                    style: TextStyle(color: _mapMuted, height: 1.45),
                   ),
                 ],
                 const SizedBox(height: 14),
@@ -1535,7 +1536,7 @@ class _MapScreenState extends State<MapScreen> {
                   distance == null
                       ? 'Current location unavailable'
                       : '${(distance / 1000).toStringAsFixed(2)} km away (straight line)${_locationFresh ? "" : " · last known GPS"}',
-                  style: const TextStyle(color: _mapMuted),
+                  style: TextStyle(color: _mapMuted),
                 ),
                 const SizedBox(height: 18),
                 SizedBox(
@@ -3182,11 +3183,11 @@ class _MapScreenState extends State<MapScreen> {
     required IconData icon,
     required String tooltip,
     required VoidCallback onTap,
-    Color background = Colors.white,
-    Color foreground = _mapNavy,
+    Color? background,
+    Color? foreground,
   }) {
     return Material(
-      color: background,
+      color: background ?? _mapSurface,
       elevation: 3,
       shadowColor: Colors.black26,
       borderRadius: BorderRadius.circular(15),
@@ -3196,7 +3197,7 @@ class _MapScreenState extends State<MapScreen> {
         child: IconButton(
           tooltip: tooltip,
           onPressed: onTap,
-          icon: Icon(icon, color: foreground, size: 24),
+          icon: Icon(icon, color: foreground ?? _mapInk, size: 24),
         ),
       ),
     );
@@ -3212,9 +3213,9 @@ class _MapScreenState extends State<MapScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: _mapSurface,
         borderRadius: BorderRadius.circular(17),
-        border: Border.all(color: const Color(0xffE2E8F0)),
+        border: Border.all(color: _mapColors.outlineVariant),
         boxShadow: const [
           BoxShadow(
             color: Colors.black12,
@@ -3252,8 +3253,8 @@ class _MapScreenState extends State<MapScreen> {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
-                    color: _mapNavy,
+                  style: TextStyle(
+                    color: _mapInk,
                     fontSize: 14,
                     fontWeight: FontWeight.w800,
                   ),
@@ -3261,11 +3262,7 @@ class _MapScreenState extends State<MapScreen> {
                 const SizedBox(height: 4),
                 Text(
                   subtitle,
-                  style: const TextStyle(
-                    color: _mapMuted,
-                    fontSize: 11,
-                    height: 1.4,
-                  ),
+                  style: TextStyle(color: _mapMuted, fontSize: 11, height: 1.4),
                 ),
               ],
             ),
@@ -3411,7 +3408,7 @@ class _MapScreenState extends State<MapScreen> {
     final query = searchController.text.trim();
 
     return Material(
-      color: Colors.white,
+      color: _mapSurface,
       elevation: 3,
       borderRadius: BorderRadius.circular(18),
       clipBehavior: Clip.antiAlias,
@@ -3425,18 +3422,18 @@ class _MapScreenState extends State<MapScreen> {
               controller: searchController,
               focusNode: _searchFocus,
               textInputAction: TextInputAction.search,
-              style: const TextStyle(color: _mapNavy, fontSize: 15),
+              style: TextStyle(color: _mapInk, fontSize: 15),
               onChanged: (value) => searchLocation(value),
               onSubmitted: (value) => searchLocation(value, immediate: true),
               decoration: InputDecoration(
                 hintText: 'Search anywhere',
-                hintStyle: const TextStyle(color: _mapMuted, fontSize: 14),
+                hintStyle: TextStyle(color: _mapMuted, fontSize: 14),
                 prefixIcon: const Icon(Icons.search_rounded, color: _mapBlue),
                 suffixIcon: _searchActive
                     ? IconButton(
                         tooltip: 'Close search',
                         onPressed: _closeMapSearch,
-                        icon: const Icon(Icons.close_rounded, color: _mapMuted),
+                        icon: Icon(Icons.close_rounded, color: _mapMuted),
                       )
                     : null,
                 filled: false,
@@ -3477,7 +3474,7 @@ class _MapScreenState extends State<MapScreen> {
                       child: Text(
                         _searchError ??
                             'No places returned. Try another name or retry.',
-                        style: const TextStyle(color: _mapMuted),
+                        style: TextStyle(color: _mapMuted),
                       ),
                     ),
                     TextButton(
@@ -3496,7 +3493,7 @@ class _MapScreenState extends State<MapScreen> {
                     (item['description'] ?? 'Location').toString(),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: _mapNavy, fontSize: 14),
+                    style: TextStyle(color: _mapInk, fontSize: 14),
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => _onSearchResultTap(item),
@@ -3527,8 +3524,8 @@ class _MapScreenState extends State<MapScreen> {
                       visualDensity: VisualDensity.compact,
                       showCheckmark: false,
                       selectedColor: _mapBlue,
-                      backgroundColor: Colors.white,
-                      side: const BorderSide(color: Color(0xffE2E8F0)),
+                      backgroundColor: _mapSurface,
+                      side: BorderSide(color: _mapColors.outlineVariant),
                       label: Text(
                         filter == 'All'
                             ? 'All incidents'
@@ -3536,7 +3533,7 @@ class _MapScreenState extends State<MapScreen> {
                         style: TextStyle(
                           color: selectedFilter == filter
                               ? Colors.white
-                              : _mapNavy,
+                              : _mapInk,
                           fontSize: 12,
                         ),
                       ),
@@ -3587,15 +3584,15 @@ class _MapScreenState extends State<MapScreen> {
                   children: [
                     Text(
                       durationText,
-                      style: const TextStyle(
-                        color: _mapNavy,
+                      style: TextStyle(
+                        color: _mapInk,
                         fontSize: 20,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                     Text(
                       '$distanceText · ${routeOptions.length} route option(s)',
-                      style: const TextStyle(color: _mapMuted, fontSize: 12),
+                      style: TextStyle(color: _mapMuted, fontSize: 12),
                     ),
                   ],
                 ),
@@ -3724,7 +3721,7 @@ class _MapScreenState extends State<MapScreen> {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: _mapSurface,
         borderRadius: BorderRadius.circular(20),
         boxShadow: const [BoxShadow(blurRadius: 12, color: Colors.black26)],
       ),
@@ -3753,7 +3750,7 @@ class _MapScreenState extends State<MapScreen> {
                       ? distanceText
                       : "${progressAvailable ? '$remainingText left' : distanceText} · ${remainingSafety == null ? 'Remaining risk unavailable' : 'Estimated ${remainingSafety.score}/100'}"
                             "${_simulating ? ' · SIMULATION' : ''}",
-                  style: const TextStyle(color: Colors.black54),
+                  style: TextStyle(color: _mapMuted),
                 ),
               ],
             ),
@@ -3761,7 +3758,7 @@ class _MapScreenState extends State<MapScreen> {
           IconButton(
             tooltip: "Change route",
             onPressed: routeOptions.isEmpty ? null : _showRouteChooser,
-            icon: const Icon(Icons.alt_route, color: Color(0xff0A2E73)),
+            icon: Icon(Icons.alt_route, color: _mapColors.primary),
           ),
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
@@ -3827,7 +3824,7 @@ class _MapScreenState extends State<MapScreen> {
         ? 'No hazard-free candidate found. All displayed routes have known risk.'
         : '$clearCount candidate(s) avoid known active reports. Choose a route.';
     return Material(
-      color: Colors.white,
+      color: _mapSurface,
       elevation: 3,
       borderRadius: BorderRadius.circular(18),
       child: Padding(
@@ -3848,8 +3845,8 @@ class _MapScreenState extends State<MapScreen> {
                     h == null
                         ? 'Recalculating route'
                         : '${h.incident.isTest ? "TEST · " : ""}${h.incident.category} reported ${h.metersAhead < 1000 ? "${h.metersAhead.round()} m" : "${(h.metersAhead / 1000).toStringAsFixed(1)} km"} ahead',
-                    style: const TextStyle(
-                      color: _mapNavy,
+                    style: TextStyle(
+                      color: _mapInk,
                       fontWeight: FontWeight.w800,
                       fontSize: 15,
                     ),
@@ -3865,25 +3862,25 @@ class _MapScreenState extends State<MapScreen> {
                 _simulating
                     ? 'Finding alternatives… simulation paused.'
                     : 'Finding alternatives from your position…',
-                style: const TextStyle(color: _mapMuted, fontSize: 12),
+                style: TextStyle(color: _mapMuted, fontSize: 12),
               ),
             ] else if (!_navigationFixUsable || !_reportsReady)
-              const Text(
+              Text(
                 'Live GPS or report data unavailable. Route changes cannot be verified.',
                 style: TextStyle(color: _mapMuted, fontSize: 12),
               )
             else ...[
               Text(
                 message ?? 'Find alternatives from your current position.',
-                style: const TextStyle(
-                  color: _mapNavy,
+                style: TextStyle(
+                  color: _mapInk,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               if (proposal != null && me != null) ...[
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'Red: current route · Green: no known active reports · Amber: active reports',
                   style: TextStyle(color: _mapMuted, fontSize: 11),
                 ),
@@ -3922,15 +3919,15 @@ class _MapScreenState extends State<MapScreen> {
                 ),
                 Text(
                   _detourEstimate(proposal),
-                  style: const TextStyle(fontSize: 12, color: _mapNavy),
+                  style: TextStyle(fontSize: 12, color: _mapInk),
                 ),
-                const Text(
+                Text(
                   'ETA at calculation. Report-based risk is not a safety guarantee.',
                   style: TextStyle(color: _mapMuted, fontSize: 11),
                 ),
               ],
               if (_simulating && _reviewPending && proposal == null)
-                const Text(
+                Text(
                   'Simulation paused. Retry or explicitly keep the route.',
                   style: TextStyle(color: _mapMuted, fontSize: 11),
                 ),
@@ -3985,7 +3982,7 @@ class _MapScreenState extends State<MapScreen> {
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: const Color(0xffF3F6FB),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       endDrawer: LegendDrawer(
         onSelect: _onLegendSelect,
         selected: _highlight,
@@ -3995,20 +3992,22 @@ class _MapScreenState extends State<MapScreen> {
         reportsReady: _reportsReady,
       ),
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: _mapNavy,
+        backgroundColor: _mapSurface,
+        foregroundColor: _mapInk,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        systemOverlayStyle: SystemUiOverlayStyle.dark,
+        systemOverlayStyle: _darkMap
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark,
         toolbarHeight: 60,
-        title: const Row(
+        title: Row(
           children: [
-            CircleAvatar(
+            const CircleAvatar(
               backgroundColor: Color(0xffDBEAFE),
               foregroundColor: _mapBlue,
               child: Icon(Icons.map_outlined),
             ),
-            SizedBox(width: 10),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -4016,7 +4015,7 @@ class _MapScreenState extends State<MapScreen> {
                   Text(
                     'Live Map',
                     style: TextStyle(
-                      color: _mapNavy,
+                      color: _mapInk,
                       fontSize: 19,
                       fontWeight: FontWeight.w800,
                     ),
@@ -4041,7 +4040,7 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
           IconButton(
-            tooltip: _darkMap ? 'Light map' : 'Dark map',
+            tooltip: _darkMap ? 'Light mode' : 'Dark mode',
             onPressed: _toggleMapStyle,
             icon: Icon(
               _darkMap ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
@@ -4192,7 +4191,7 @@ class _MapScreenState extends State<MapScreen> {
                 if (!keyboardOpen) const GeoapifyAttribution(),
                 if (!keyboardOpen && (isNavigating || !_searchActive))
                   Material(
-                    color: Colors.white,
+                    color: _mapSurface,
                     elevation: 3,
                     child: ConstrainedBox(
                       constraints: BoxConstraints(

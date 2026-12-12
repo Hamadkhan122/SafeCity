@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 // SafeCity - SOS Emergency Screen (SRS 4.7: FR-SOS-01..03, SDD Function 9)
 // =====================================================
 // - Emergency contact saved in Firestore users/{uid}.emergency_contact
@@ -59,7 +60,7 @@ class SosScreen extends StatefulWidget {
 }
 
 class _SosScreenState extends State<SosScreen> {
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _savingContact = false;
   bool _contactError = false;
   bool _contactCached = false;
@@ -855,7 +856,7 @@ class _SosScreenState extends State<SosScreen> {
               icon: Icon(
                 _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
               ),
-              onPressed: () => setState(() => _dark = !_dark),
+              onPressed: () => AppAppearance.toggle(context),
             ),
           ],
         ),

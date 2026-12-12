@@ -1,3 +1,5 @@
+import '../theme/app_appearance.dart';
+import '../theme/app_theme.dart';
 // SafeCity - Community incident history and report details.
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -55,13 +57,7 @@ class _HistoryPalette {
     )!;
   }
 
-  ThemeData get theme => ThemeData.from(
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xff2563EB),
-      brightness: dark ? Brightness.dark : Brightness.light,
-    ),
-  );
+  ThemeData get theme => dark ? AppTheme.dark : AppTheme.light;
 }
 
 Widget _panel(
@@ -209,7 +205,6 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
   late final Stream<User?> _authStream;
   Stream<QuerySnapshot<Map<String, dynamic>>>? _reportsStream;
   String? _streamUid;
-  bool? _darkOverride;
   String _category = 'All';
   String _status = 'All';
   String _date = 'All time';
@@ -774,9 +769,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final p = _HistoryPalette(
-      _darkOverride ?? (Theme.of(context).brightness == Brightness.dark),
-    );
+    final p = _HistoryPalette(Theme.of(context).brightness == Brightness.dark);
     return Theme(
       data: p.theme,
       child: Scaffold(
@@ -788,7 +781,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
           actions: [
             IconButton(
               tooltip: p.dark ? 'Light mode' : 'Dark mode',
-              onPressed: () => setState(() => _darkOverride = !p.dark),
+              onPressed: () => AppAppearance.toggle(context),
               icon: Icon(
                 p.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
               ),
@@ -896,9 +889,7 @@ class IncidentDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = _HistoryPalette(
-      initialDark ?? (Theme.of(context).brightness == Brightness.dark),
-    );
+    final p = _HistoryPalette(Theme.of(context).brightness == Brightness.dark);
     final d = data;
     final category = (d['category'] ?? 'Incident').toString();
     final status = (d['status'] ?? 'Pending').toString();

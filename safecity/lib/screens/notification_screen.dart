@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -15,7 +16,7 @@ class NotificationScreen extends StatefulWidget {
 class _NotificationScreenState extends State<NotificationScreen> {
   final _service = NotificationService();
   late Stream<NotificationFeed> _stream;
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _saving = false;
   bool _locating = false;
   Position? _position;
@@ -30,13 +31,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
     'Harassment',
     'Road Damage',
   ];
-  ThemeData get _theme => ThemeData(
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xFF2563EB),
-      brightness: _dark ? Brightness.dark : Brightness.light,
-    ),
-  );
+  ThemeData get _theme => Theme.of(context);
 
   @override
   void initState() {
@@ -176,7 +171,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
             actions: [
               IconButton(
                 tooltip: _dark ? 'Light mode' : 'Dark mode',
-                onPressed: () => setState(() => _dark = !_dark),
+                onPressed: () => AppAppearance.toggle(context),
                 icon: Icon(
                   _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
                 ),

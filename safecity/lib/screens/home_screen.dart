@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -165,9 +166,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   static const _navy = Color(0xff081B35);
-  static const _blue = Color(0xff2563EB);
-  static const _muted = Color(0xff52647B);
-  static const _surface = Color(0xffF3F6FB);
+  ColorScheme get _colors => Theme.of(context).colorScheme;
+  Color get _blue => _colors.primary;
+  Color get _muted => _colors.onSurfaceVariant;
+  Color get _ink => _colors.onSurface;
+  Color get _surface => Theme.of(context).scaffoldBackgroundColor;
   Position? _lastPosition;
   bool _locating = false;
   bool _locationCached = false;
@@ -413,9 +416,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     width: double.infinity,
     padding: padding,
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: _colors.surface,
       borderRadius: BorderRadius.circular(20),
-      border: Border.all(color: const Color(0xffE0E7F0)),
+      border: Border.all(color: _colors.outlineVariant),
     ),
     child: child,
   );
@@ -427,10 +430,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Color color,
     VoidCallback tap,
   ) => Material(
-    color: Colors.white,
+    color: _colors.surface,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(18),
-      side: const BorderSide(color: Color(0xffE0E7F0)),
+      side: BorderSide(color: _colors.outlineVariant),
     ),
     child: InkWell(
       borderRadius: BorderRadius.circular(18),
@@ -451,14 +454,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(height: 12),
             Text(
               title,
-              style: const TextStyle(
-                color: _navy,
+              style: TextStyle(
+                color: _ink,
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
               ),
             ),
             const SizedBox(height: 4),
-            Text(subtitle, style: const TextStyle(color: _muted, fontSize: 12)),
+            Text(subtitle, style: TextStyle(color: _muted, fontSize: 12)),
           ],
         ),
       ),
@@ -470,8 +473,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       Expanded(
         child: Text(
           title,
-          style: const TextStyle(
-            color: _navy,
+          style: TextStyle(
+            color: _ink,
             fontSize: 21,
             fontWeight: FontWeight.w800,
             letterSpacing: -.5,
@@ -504,6 +507,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   fontWeight: FontWeight.w800,
                 ),
               ),
+            ),
+            IconButton(
+              tooltip: 'Change app theme',
+              color: Colors.white,
+              icon: Icon(
+                Theme.of(context).brightness == Brightness.dark
+                    ? Icons.light_mode_outlined
+                    : Icons.dark_mode_outlined,
+              ),
+              onPressed: () => AppAppearance.toggle(context),
             ),
             NotificationBadge(notificationService: notificationService),
           ],
@@ -804,7 +817,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _panel(
       child: Row(
         children: [
-          const Icon(Icons.my_location, color: _blue),
+          Icon(Icons.my_location, color: _blue),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -818,17 +831,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       : _locationCached || stale
                       ? 'Last known location'
                       : 'Current location',
-                  style: const TextStyle(
-                    color: _navy,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: TextStyle(color: _ink, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   p == null
                       ? 'Enable GPS to see local safety information'
                       : '${p.latitude.toStringAsFixed(4)}, ${p.longitude.toStringAsFixed(4)}',
-                  style: const TextStyle(color: _muted, fontSize: 12),
+                  style: TextStyle(color: _muted, fontSize: 12),
                 ),
               ],
             ),
@@ -844,7 +854,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.refresh, color: _blue),
+                : Icon(Icons.refresh, color: _blue),
           ),
         ],
       ),
@@ -870,7 +880,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
-        color: Colors.white,
+        color: _colors.surface,
         borderRadius: BorderRadius.circular(18),
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
@@ -908,8 +918,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     children: [
                       Text(
                         category,
-                        style: const TextStyle(
-                          color: _navy,
+                        style: TextStyle(
+                          color: _ink,
                           fontWeight: FontWeight.w800,
                           fontSize: 15,
                         ),
@@ -922,7 +932,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ].where((e) => e.isNotEmpty).join(' • '),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: _muted, fontSize: 12),
+                        style: TextStyle(color: _muted, fontSize: 12),
                       ),
                       const SizedBox(height: 8),
                       Wrap(
@@ -945,7 +955,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                if (canOpen) const Icon(Icons.chevron_right, color: _muted),
+                if (canOpen) Icon(Icons.chevron_right, color: _muted),
               ],
             ),
           ),
@@ -1123,7 +1133,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
-                    const Text(
+                    Text(
                       'Latest community reports · not limited to your area',
                       style: TextStyle(color: _muted, fontSize: 12),
                     ),
@@ -1151,8 +1161,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       )
                     else ...[
                       if (_reportsCached)
-                        const Padding(
-                          padding: EdgeInsets.only(bottom: 8),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
                           child: Text(
                             'Showing cached reports',
                             style: TextStyle(color: _muted),
@@ -1187,7 +1197,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    const Center(
+                    Center(
                       child: Text(
                         'SafeCity · Community-powered safety',
                         style: TextStyle(color: _muted, fontSize: 12),
@@ -1293,7 +1303,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     _displayAreaSafety = _calculateAreaSafety();
     return Scaffold(
-      backgroundColor: const Color(0xff071B52),
+      backgroundColor: _surface,
       body: _buildTabs(_homeBody()),
       bottomNavigationBar: PremiumBottomNav(
         currentIndex: currentIndex,

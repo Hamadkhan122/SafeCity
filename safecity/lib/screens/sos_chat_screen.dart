@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 // SafeCity - Emergency Live Chat screen
 // Owner (person in danger) and their emergency contact chat in real time.
 // The owner's live location is shown on the mini map and updated while the
@@ -34,7 +35,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
   final _textC = TextEditingController();
   final _uid = FirebaseAuth.instance.currentUser?.uid;
   StreamSubscription<Position>? _posSub;
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _mapExpanded = true;
   ThemeData get _theme => _dark ? AppTheme.dark : AppTheme.light;
   ColorScheme get _colors => _theme.colorScheme;
@@ -217,7 +218,11 @@ class _SosChatScreenState extends State<SosChatScreen> {
   }
 
   Future<void> _sendLocation() async {
-    if (_chat['contactUid'] is! String || !_activeParticipant || _sending || _ending || _endedConfirmed) {
+    if (_chat['contactUid'] is! String ||
+        !_activeParticipant ||
+        _sending ||
+        _ending ||
+        _endedConfirmed) {
       return;
     }
     if (!_serverConfirmed) {
@@ -344,8 +349,12 @@ class _SosChatScreenState extends State<SosChatScreen> {
   Future<void> _composeSms() async {
     if (!_activeParticipant || _ending || _endedConfirmed) return;
     final phone = (_chat[_isOwner ? 'contactPhone' : 'ownerPhone'] ?? '')
-        .toString().replaceAll(RegExp(r'[^0-9+]'), '');
-    if (phone.isEmpty) { _snack('Contact phone unavailable.'); return; }
+        .toString()
+        .replaceAll(RegExp(r'[^0-9+]'), '');
+    if (phone.isEmpty) {
+      _snack('Contact phone unavailable.');
+      return;
+    }
     final body = _textC.text.trim();
     try {
       final opened = await launchUrl(
@@ -514,7 +523,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
                 icon: Icon(
                   _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
                 ),
-                onPressed: () => setState(() => _dark = !_dark),
+                onPressed: () => AppAppearance.toggle(context),
               ),
             ],
           ),
@@ -1014,7 +1023,9 @@ class _SosChatScreenState extends State<SosChatScreen> {
                 textInputAction: TextInputAction.send,
                 onSubmitted: _canSend ? _send : null,
                 decoration: InputDecoration(
-                  hintText: _chat['contactUid'] is String ? 'Online message…' : 'Type SMS…',
+                  hintText: _chat['contactUid'] is String
+                      ? 'Online message…'
+                      : 'Type SMS…',
                   filled: true,
                   fillColor: _theme.scaffoldBackgroundColor,
                   isDense: true,

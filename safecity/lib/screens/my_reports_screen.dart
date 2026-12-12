@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -73,7 +74,7 @@ class MyReportsScreen extends StatefulWidget {
 }
 
 class _MyReportsScreenState extends State<MyReportsScreen> {
-  late bool _dark;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   String _filter = 'All';
   String? _streamUid;
   Stream<QuerySnapshot<Map<String, dynamic>>>? _reportsStream;
@@ -98,7 +99,6 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   @override
   void initState() {
     super.initState();
-    _dark = widget.initialDark;
     _authStream = FirebaseAuth.instance.authStateChanges();
   }
 
@@ -525,13 +525,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = ThemeData.from(
-      useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff2563EB),
-        brightness: _dark ? Brightness.dark : Brightness.light,
-      ),
-    );
+    final theme = Theme.of(context);
     return Theme(
       data: theme,
       child: Scaffold(
@@ -564,7 +558,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
           actions: [
             IconButton(
               tooltip: _dark ? 'Light mode' : 'Dark mode',
-              onPressed: () => setState(() => _dark = !_dark),
+              onPressed: () => AppAppearance.toggle(context),
               icon: Icon(
                 _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
               ),

@@ -10,16 +10,14 @@ class PremiumBottomNav extends StatelessWidget {
     required this.onTap,
   });
 
-  static const Color _primary = Color(0xff2563EB);
-  static const Color _inactive = Color(0xff64748B);
-
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colors.surface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: const Border(top: BorderSide(color: Color(0xffE2E8F0))),
+        border: Border(top: BorderSide(color: colors.outlineVariant)),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.07),
@@ -35,24 +33,28 @@ class PremiumBottomNav extends StatelessWidget {
           child: Row(
             children: [
               _navItem(
+                colors: colors,
                 index: 0,
                 icon: Icons.home_outlined,
                 activeIcon: Icons.home_rounded,
                 label: 'Home',
               ),
               _navItem(
+                colors: colors,
                 index: 1,
                 icon: Icons.map_outlined,
                 activeIcon: Icons.map_rounded,
                 label: 'Map',
               ),
               _navItem(
+                colors: colors,
                 index: 2,
                 icon: Icons.add_location_alt_outlined,
                 activeIcon: Icons.add_location_alt_rounded,
                 label: 'Report',
               ),
               _navItem(
+                colors: colors,
                 index: 3,
                 icon: Icons.person_outline_rounded,
                 activeIcon: Icons.person_rounded,
@@ -66,6 +68,7 @@ class PremiumBottomNav extends StatelessWidget {
   }
 
   Widget _navItem({
+    required ColorScheme colors,
     required int index,
     required IconData icon,
     required IconData activeIcon,
@@ -96,13 +99,15 @@ class PremiumBottomNav extends StatelessWidget {
                     height: 38,
                     decoration: BoxDecoration(
                       color: selected
-                          ? const Color(0xffDBEAFE)
+                          ? colors.primaryContainer
                           : Colors.transparent,
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Icon(
                       selected ? activeIcon : icon,
-                      color: selected ? _primary : _inactive,
+                      color: selected
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
                       size: 25,
                     ),
                   ),
@@ -110,11 +115,17 @@ class PremiumBottomNav extends StatelessWidget {
                   AnimatedDefaultTextStyle(
                     duration: const Duration(milliseconds: 200),
                     style: TextStyle(
-                      color: selected ? _primary : _inactive,
+                      color: selected
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
                       fontSize: 11,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
-                    child: Text(label),
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                    ),
                   ),
                   const SizedBox(height: 5),
                   AnimatedContainer(
@@ -123,7 +134,7 @@ class PremiumBottomNav extends StatelessWidget {
                     width: selected ? 16 : 0,
                     height: 3,
                     decoration: BoxDecoration(
-                      color: selected ? _primary : Colors.transparent,
+                      color: selected ? colors.primary : Colors.transparent,
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),

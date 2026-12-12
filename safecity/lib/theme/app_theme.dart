@@ -7,9 +7,9 @@ import 'app_typography.dart';
 class AppTheme {
   AppTheme._();
 
-  static ThemeData get light => _buildTheme(Brightness.light);
+  static final ThemeData light = _buildTheme(Brightness.light);
 
-  static ThemeData get dark => _buildTheme(Brightness.dark);
+  static final ThemeData dark = _buildTheme(Brightness.dark);
 
   static ThemeData _buildTheme(Brightness brightness) {
     final isDark = brightness == Brightness.dark;

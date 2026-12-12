@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 // SafeCity - clustered incident risk map (UC-07).
 import 'dart:math' as math;
 
@@ -62,7 +63,7 @@ class _HeatmapScreenState extends State<HeatmapScreen> {
   final _pages = PageController(viewportFraction: .94);
   GoogleMapController? _map;
   String? _nightStyle;
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _locating = false;
   bool _majorOnly = false;
   bool _initialFit = false;
@@ -108,13 +109,7 @@ class _HeatmapScreenState extends State<HeatmapScreen> {
     super.dispose();
   }
 
-  ThemeData get _theme => ThemeData(
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xff2563EB),
-      brightness: _dark ? Brightness.dark : Brightness.light,
-    ),
-  );
+  ThemeData get _theme => Theme.of(context);
 
   double _distance(LatLng a, LatLng b) => SafetyScoreService.distanceMeters(
     a.latitude,
@@ -409,7 +404,7 @@ class _HeatmapScreenState extends State<HeatmapScreen> {
               ),
               IconButton(
                 tooltip: _dark ? 'Light mode' : 'Dark mode',
-                onPressed: () => setState(() => _dark = !_dark),
+                onPressed: () => AppAppearance.toggle(context),
                 icon: Icon(
                   _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
                 ),

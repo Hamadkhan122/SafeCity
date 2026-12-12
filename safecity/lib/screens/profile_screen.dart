@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -35,7 +36,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   late final Stream<User?> _auth = FirebaseAuth.instance.authStateChanges();
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _signingOut = false;
   bool _confirming = false;
 
@@ -114,7 +115,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           actions: [
             IconButton(
               tooltip: _dark ? 'Light mode' : 'Dark mode',
-              onPressed: () => setState(() => _dark = !_dark),
+              onPressed: () => AppAppearance.toggle(context),
               icon: Icon(
                 _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
               ),

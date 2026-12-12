@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -29,7 +30,7 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
   String _category = 'Accident';
   bool _checking = false;
   bool _capturing = false;
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   ImageAnalysis? _analysis;
   String? _error;
   Duration? _elapsed;
@@ -184,13 +185,7 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
         a?.probabilities.entries.where((e) => e.value.isFinite).toList() ??
         <MapEntry<String, double>>[];
     entries.sort((x, y) => y.value.compareTo(x.value));
-    final theme = ThemeData.from(
-      useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff2563EB),
-        brightness: _dark ? Brightness.dark : Brightness.light,
-      ),
-    );
+    final theme = Theme.of(context);
     return Theme(
       data: theme,
       child: Scaffold(
@@ -209,7 +204,7 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
           actions: [
             IconButton(
               tooltip: _dark ? 'Light mode' : 'Dark mode',
-              onPressed: () => setState(() => _dark = !_dark),
+              onPressed: () => AppAppearance.toggle(context),
               icon: Icon(
                 _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
               ),

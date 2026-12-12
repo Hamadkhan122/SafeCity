@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 // SafeCity - report-based area safety (UC-08).
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,7 +21,7 @@ class SafetyScoreScreen extends StatefulWidget {
 class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
   final _feed = SafetyEvidenceFeed();
   GoogleMapController? _map;
-  bool _dark = false;
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
   String? _nightStyle;
   bool _locating = false;
   String? _locationMessage;
@@ -174,13 +175,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
     _ => BitmapDescriptor.hueViolet,
   };
 
-  ThemeData get _theme => ThemeData(
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xff2563EB),
-      brightness: _dark ? Brightness.dark : Brightness.light,
-    ),
-  );
+  ThemeData get _theme => Theme.of(context);
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -217,7 +212,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
               ),
               IconButton(
                 tooltip: _dark ? 'Light mode' : 'Dark mode',
-                onPressed: () => setState(() => _dark = !_dark),
+                onPressed: () => AppAppearance.toggle(context),
                 icon: Icon(
                   _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
                 ),

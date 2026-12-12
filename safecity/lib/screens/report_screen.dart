@@ -1,3 +1,4 @@
+import '../theme/app_appearance.dart';
 import '../services/performance_service.dart';
 import 'dart:io';
 
@@ -41,7 +42,7 @@ class _ReportScreenState extends State<ReportScreen> {
   static const int minDescLength = 20;
   static const int maxDescLength = 250;
   // Screen-local theme, like the Live Map toggle. The draft stays intact.
-  bool _darkReport = false;
+  bool get _darkReport => Theme.of(context).brightness == Brightness.dark;
   static const _heroNavy = Color(0xff081B35);
   static const _actionBlue = Color(0xff2563EB);
   Color get _navy => _darkReport ? const Color(0xffF1F5F9) : _heroNavy;
@@ -62,8 +63,7 @@ class _ReportScreenState extends State<ReportScreen> {
   Color get _selectedSurface =>
       _darkReport ? const Color(0xff203B60) : const Color(0xffEFF6FF);
 
-  ThemeData get _reportTheme => ThemeData.from(
-    useMaterial3: true,
+  ThemeData get _reportTheme => Theme.of(context).copyWith(
     colorScheme:
         ColorScheme.fromSeed(
           seedColor: _actionBlue,
@@ -79,7 +79,7 @@ class _ReportScreenState extends State<ReportScreen> {
   );
 
   void _toggleReportTheme() {
-    setState(() => _darkReport = !_darkReport);
+    AppAppearance.toggle(context);
   }
 
   static const _categories = <(String, IconData, Color)>[
