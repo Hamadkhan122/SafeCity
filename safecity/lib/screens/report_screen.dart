@@ -1360,43 +1360,49 @@ class _ReportScreenState extends State<ReportScreen> {
     final file = image;
     final verdict = _photoVerdict;
     if (file == null) {
-      return Material(
-        color: _surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(15),
-          side: BorderSide(color: _border),
-        ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(15),
-          onTap: loading || _picking ? null : pickCamera,
-          child: Padding(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              children: [
-                _iconTile(Icons.add_a_photo_outlined, _blue, size: 56),
-                const SizedBox(height: 12),
-                Text(
-                  _picking ? 'Opening camera…' : 'Capture live photo',
-                  style: TextStyle(
-                    color: _navy,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
+      // SafeCity phase 2 centered camera
+      return SizedBox(
+        width: double.infinity,
+        child: Material(
+          color: _surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(15),
+            side: BorderSide(color: _border),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(15),
+            onTap: loading || _picking ? null : pickCamera,
+            child: Padding(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                children: [
+                  _iconTile(Icons.add_a_photo_outlined, _blue, size: 56),
+                  const SizedBox(height: 12),
+                  Text(
+                    _picking ? 'Opening camera…' : 'Capture live photo',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: _navy,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  'Camera only · Up to 5 MB',
-                  style: TextStyle(color: _muted, fontSize: 12),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  _categoryChosen
-                      ? 'Take a clear photo from a safe distance.'
-                      : 'Choose an incident category first.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: _muted, fontSize: 12),
-                ),
-              ],
+                  const SizedBox(height: 5),
+                  Text(
+                    'Camera only · Up to 5 MB',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    _categoryChosen
+                        ? 'Take a clear photo from a safe distance.'
+                        : 'Choose an incident category first.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

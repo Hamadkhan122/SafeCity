@@ -1,11 +1,12 @@
 import '../theme/app_appearance.dart';
+// SafeCity UI phase 2
 import 'dart:async';
+import 'package:geocoding/geocoding.dart';
+import 'settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import '../services/sos_push_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:geolocator/geolocator.dart';
-import 'login_screen.dart';
 import 'map_screen.dart';
 import 'report_screen.dart';
 import 'profile_screen.dart';
@@ -165,9 +166,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return "${diff.inDays} day(s) ago";
   }
 
-  static const _navy = Color(0xff081B35);
   ColorScheme get _colors => Theme.of(context).colorScheme;
-  Color get _blue => _colors.primary;
+  // SafeCity Phase 2 polish
+  bool get _isDark => Theme.of(context).brightness == Brightness.dark;
+  Color get _blue =>
+      _isDark ? const Color(0xffBFDBFE) : const Color(0xff1D4ED8);
+  Color get _successInk =>
+      _isDark ? const Color(0xff86EFAC) : const Color(0xff166534);
+  Color get _warningInk =>
+      _isDark ? const Color(0xffFCD34D) : const Color(0xff92400E);
+
+  Widget _homeLink({required VoidCallback? onPressed, required Widget child}) =>
+      TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: _blue,
+          minimumSize: const Size(48, 48),
+        ),
+        child: child,
+      );
   Color get _muted => _colors.onSurfaceVariant;
   Color get _ink => _colors.onSurface;
   Color get _surface => Theme.of(context).scaffoldBackgroundColor;
@@ -184,8 +201,133 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _reportsError = false;
   bool _votesError = false;
   bool _reportsCached = false;
+  bool _refreshingHome = false;
+  bool _sosOpen = false;
+  int _safetyGeneration = 0;
+  Position? _namedPosition;
+  String? _areaName;
+  DateTime? _nameAttemptAt;
+  Position? _nameAttemptPosition;
+  bool _namingLocation = false;
 
-  void _listenSafety() {
+  bool _near(Position a, Position b) =>
+      Geolocator.distanceBetween(
+        a.latitude,
+        a.longitude,
+        b.latitude,
+        b.longitude,
+      ) <=
+      250;
+
+  Future<void> _lookupAreaName(Position p) async {
+    if (_namingLocation) return;
+    final attempted = _nameAttemptPosition;
+    final at = _nameAttemptAt;
+    if (attempted != null &&
+        at != null &&
+        _near(attempted, p) &&
+        DateTime.now().difference(at) < const Duration(minutes: 10)) {
+      return;
+    }
+    _nameAttemptPosition = p;
+    _nameAttemptAt = DateTime.now();
+    _namingLocation = true;
+    try {
+      final places = await placemarkFromCoordinates(
+        p.latitude,
+        p.longitude,
+      ).timeout(const Duration(seconds: 6));
+      if (!mounted || _lastPosition == null || !_near(p, _lastPosition!)) {
+        return;
+      }
+      if (places.isEmpty) return;
+      final place = places.first;
+      final parts = <String>[];
+      for (final value in [
+        place.subLocality,
+        place.locality,
+        place.administrativeArea,
+        place.country,
+      ]) {
+        final name = value?.trim() ?? '';
+        if (name.isNotEmpty &&
+            !parts.any((x) => x.toLowerCase() == name.toLowerCase())) {
+          parts.add(name);
+        }
+      }
+      if (parts.isEmpty) return;
+      setState(() {
+        _namedPosition = p;
+        _areaName = parts.take(3).join(', ');
+      });
+    } catch (_) {
+      // GPS and safety remain available even if geocoding fails.
+    } finally {
+      _namingLocation = false;
+      final latest = _lastPosition;
+      if (mounted && latest != null && !_locationCached && !_near(p, latest)) {
+        unawaited(_lookupAreaName(latest));
+      }
+    }
+  }
+
+  String? get _currentAreaName {
+    final p = _lastPosition;
+    final named = _namedPosition;
+    return p != null && named != null && _near(p, named) ? _areaName : null;
+  }
+
+  Future<void> _refreshHome() async {
+    if (_refreshingHome || !mounted) return;
+    _refreshingHome = true;
+    final reportsReady = Completer<void>();
+    try {
+      if (user != null) {
+        _listenSafety(refresh: reportsReady);
+      } else {
+        reportsReady.complete();
+      }
+      await Future.wait<void>([
+        _loadLastPosition(request: true),
+        reportsReady.future.timeout(
+          const Duration(seconds: 12),
+          onTimeout: () {},
+        ),
+      ]);
+      if (!mounted) return;
+      if (_reportsError ||
+          _reportsCached ||
+          _reports == null ||
+          _votesError ||
+          _votes == null ||
+          _locationCached ||
+          _lastPosition == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Some live data is unavailable. Check the status above and retry if needed.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      _refreshingHome = false;
+    }
+  }
+
+  void _listenSafety({Completer<void>? refresh}) {
+    final generation = ++_safetyGeneration;
+    var reportSettled = false;
+    var votesSettled = false;
+    void finished() {
+      if (refresh != null &&
+          !refresh.isCompleted &&
+          reportSettled &&
+          votesSettled) {
+        refresh.complete();
+      }
+    }
+
     _reportsSub?.cancel();
     _votesSub?.cancel();
     _refreshTimer?.cancel();
@@ -199,7 +341,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .snapshots(includeMetadataChanges: true)
         .listen(
           (snapshot) {
-            if (!mounted) return;
+            if (!mounted || generation != _safetyGeneration) return;
             final models = <IncidentModel>[];
             final recent = <Map<String, dynamic>>[];
             for (final doc in snapshot.docs) {
@@ -235,9 +377,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _reportsError = false;
               _reportsCached = snapshot.metadata.isFromCache;
             });
+            if (!snapshot.metadata.isFromCache) {
+              reportSettled = true;
+              finished();
+            }
           },
           onError: (Object error) {
+            if (!mounted || generation != _safetyGeneration) return;
             debugPrint('REPORTS ERROR: $error');
+            reportSettled = true;
+            finished();
             if (mounted) {
               setState(() => _reportsError = true);
             }
@@ -245,14 +394,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
     _votesSub = IncidentStatusService.watchVotes().listen(
       (votes) {
-        if (!mounted) return;
+        if (!mounted || generation != _safetyGeneration) return;
         setState(() {
           _votes = votes;
           _votesError = false;
         });
+        votesSettled = true;
+        finished();
       },
       onError: (Object error) {
-        if (mounted) setState(() => _votesError = true);
+        if (mounted && generation == _safetyGeneration) {
+          setState(() => _votesError = true);
+          votesSettled = true;
+          finished();
+        }
       },
     );
     _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -326,6 +481,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _locationCached = false;
           _locationMessage = 'Current location';
         });
+        unawaited(_lookupAreaName(position));
       }
     } catch (_) {
       if (mounted) {
@@ -485,72 +641,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ],
   );
 
-  Widget _header() => Container(
-    padding: const EdgeInsets.all(20),
-    decoration: BoxDecoration(
-      color: _navy,
-      borderRadius: BorderRadius.circular(24),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const BrandLogo(size: 48),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Text(
-                'SafeCity',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
+  Widget _header() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(
+        children: [
+          const BrandLogo(size: 40),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'SafeCity',
+              style: Theme.of(
+                context,
+              ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
             ),
-            IconButton(
-              tooltip: 'Change app theme',
-              color: Colors.white,
-              icon: Icon(
-                Theme.of(context).brightness == Brightness.dark
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-              ),
-              onPressed: () => AppAppearance.toggle(context),
+          ),
+          IconButton(
+            tooltip: 'Change app theme',
+            onPressed: () => AppAppearance.toggle(context),
+            icon: Icon(
+              Theme.of(context).brightness == Brightness.dark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
             ),
-            NotificationBadge(notificationService: notificationService),
-          ],
-        ),
-        const SizedBox(height: 20),
-        Text(
-          greeting,
-          style: const TextStyle(color: Color(0xffB9C9E0), fontSize: 14),
-        ),
-        StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: _profileStream,
-          builder: (context, snap) {
-            final name = (snap.data?.data()?['fullName'] ?? '')
-                .toString()
-                .trim();
-            return Text(
-              name.isNotEmpty ? name : (user?.email ?? 'SafeCity User'),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 23,
-                fontWeight: FontWeight.w800,
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 6),
-        Text(
-          currentDate(),
-          style: const TextStyle(color: Color(0xffB9C9E0), fontSize: 12),
-        ),
-      ],
-    ),
+          ),
+          NotificationBadge(notificationService: notificationService),
+        ],
+      ),
+      const SizedBox(height: 18),
+      Text(greeting, style: TextStyle(color: _muted, fontSize: 14)),
+      StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: _profileStream,
+        builder: (context, snap) {
+          final name = (snap.data?.data()?['fullName'] ?? '').toString().trim();
+          return Text(
+            name.isNotEmpty ? name : (user?.email ?? 'SafeCity User'),
+            style: Theme.of(
+              context,
+            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+          );
+        },
+      ),
+      const SizedBox(height: 4),
+      Text(currentDate(), style: TextStyle(color: _muted, fontSize: 12)),
+    ],
   );
 
   late final Stream<DocumentSnapshot<Map<String, dynamic>>>? _profileStream =
@@ -561,17 +695,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _safetyCard() {
     final result = _displayAreaSafety;
     final provisional = _votesError || _votes == null;
-
     final color = result == null
-        ? const Color(0xff9CAEC6)
+        ? _muted
         : provisional
-        ? const Color(0xffFBBF24)
+        ? _warningInk
         : switch (result.level) {
-            SafetyLevel.safe => const Color(0xff34D399),
-            SafetyLevel.moderate => const Color(0xffFBBF24),
-            SafetyLevel.unsafe => const Color(0xffFCA5A5),
+            SafetyLevel.safe => _successInk,
+            SafetyLevel.moderate => _warningInk,
+            SafetyLevel.unsafe =>
+              _isDark ? const Color(0xffFCA5A5) : const Color(0xffB91C1C),
           };
-
     final message = _reportsError
         ? 'Could not load incident reports.'
         : _reportsCached
@@ -581,228 +714,79 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : _reports == null
         ? 'Loading incident data...'
         : 'Refresh your location for an updated score.';
-
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: _navy,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Stack(
+    return _panel(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Positioned.fill(
-            child: Opacity(
-              opacity: .10,
-              child: Image.asset(
-                'assets/branding/city_map.png',
-                fit: BoxFit.cover,
-              ),
-            ),
+          Text(
+            'Area safety score',
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
           ),
-
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: 2),
+          Text(
+            '1 km radius · Report-based estimate',
+            style: TextStyle(color: _muted, fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          if (result != null) ...[
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Row(
-                  children: [
-                    Icon(
-                      Icons.shield_outlined,
-                      color: Color(0xff93C5FD),
-                      size: 20,
-                    ),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Area Safety Score',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 6),
-
-                const Text(
-                  '1 km radius · Report-based estimate',
-                  style: TextStyle(color: Color(0xffB9C9E0), fontSize: 12),
-                ),
-
-                const SizedBox(height: 22),
-
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 104,
-                      height: 104,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          SizedBox.expand(
-                            child: TweenAnimationBuilder<double>(
-                              tween: Tween(
-                                begin: 0,
-                                end: (result?.score ?? 0) / 100,
-                              ),
-                              duration: const Duration(milliseconds: 700),
-                              builder: (context, value, _) =>
-                                  CircularProgressIndicator(
-                                    value: value,
-                                    strokeWidth: 8,
-                                    strokeCap: StrokeCap.round,
-                                    backgroundColor: const Color(0xff30445E),
-                                    color: color,
-                                  ),
-                            ),
-                          ),
-
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                result?.score.toString() ?? '--',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 30,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const Text(
-                                '/ 100',
-                                style: TextStyle(
-                                  color: Color(0xffB9C9E0),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(width: 16),
-
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            result == null
-                                ? 'Not available'
-                                : provisional
-                                ? 'Estimated score'
-                                : result.label,
-                            style: TextStyle(
-                              color: color,
-                              fontSize: 19,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-
-                          const SizedBox(height: 6),
-
-                          Text(
-                            result == null
-                                ? message
-                                : '${result.incidentCount} distinct incidents counted in score',
-                            style: const TextStyle(
-                              color: Color(0xffD5E1EF),
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-
-                if (result != null && provisional) ...[
-                  const SizedBox(height: 18),
-
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xffFBBF24).withValues(alpha: .10),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: const Color(0xffFBBF24).withValues(alpha: .25),
-                      ),
-                    ),
-                    child: const Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.info_outline,
-                          color: Color(0xffFBBF24),
-                          size: 19,
-                        ),
-
-                        SizedBox(width: 10),
-
-                        Expanded(
-                          child: Text(
-                            'Clearance status unavailable. '
-                            'This provisional score is based on '
-                            'available incident reports.',
-                            style: TextStyle(
-                              color: Color(0xffFBBF24),
-                              fontSize: 12,
-                              height: 1.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                Text(
+                  '${result.score}/100',
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 28,
+                    fontWeight: FontWeight.w800,
                   ),
-                ],
-
-                const SizedBox(height: 18),
-
-                const Text(
-                  'Based on available reports, '
-                  'not a guarantee of safety.',
-                  style: TextStyle(color: Color(0xffB9C9E0), fontSize: 12),
                 ),
-
-                const SizedBox(height: 8),
-
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    TextButton(
-                      onPressed: () => _goToTab(1),
-                      child: const Text(
-                        'Live map',
-                        style: TextStyle(color: Color(0xff93C5FD)),
-                      ),
-                    ),
-
-                    TextButton(
-                      onPressed: () => _open(const SafetyScoreScreen()),
-                      child: const Text(
-                        'Explore areas',
-                        style: TextStyle(color: Color(0xff93C5FD)),
-                      ),
-                    ),
-
-                    if (_reportsError || _votesError)
-                      TextButton(
-                        onPressed: _listenSafety,
-                        child: const Text(
-                          'Retry data',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                      ),
-                  ],
+                Text(
+                  provisional ? 'Estimated score' : result.label,
+                  style: TextStyle(color: color, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
+            const SizedBox(height: 4),
+            Text(
+              '${result.incidentCount} distinct incidents counted in score',
+              style: TextStyle(color: _muted, fontSize: 12),
+            ),
+            if (provisional)
+              Text(
+                'Clearance status unavailable. Provisional estimate.',
+                style: TextStyle(color: color, fontSize: 12),
+              ),
+          ] else ...[
+            Text(
+              'Not available',
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w700,
+                fontSize: 18,
+              ),
+            ),
+            Text(message, style: TextStyle(color: _muted)),
+          ],
+          const SizedBox(height: 4),
+          Text(
+            'Based on available reports, not a guarantee of safety.',
+            style: TextStyle(color: _muted, fontSize: 12),
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              _homeLink(
+                onPressed: () => _open(const SafetyScoreScreen()),
+                child: const Text('Safety details'),
+              ),
+              if (_reportsError || _votesError)
+                _homeLink(onPressed: _refreshHome, child: const Text('Retry')),
+            ],
           ),
         ],
       ),
@@ -837,9 +821,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 Text(
                   p == null
                       ? 'Enable GPS to see local safety information'
-                      : '${p.latitude.toStringAsFixed(4)}, ${p.longitude.toStringAsFixed(4)}',
+                      : _currentAreaName ??
+                            '${p.latitude.toStringAsFixed(4)}, ${p.longitude.toStringAsFixed(4)}',
                   style: TextStyle(color: _muted, fontSize: 12),
                 ),
+                if (p != null && _currentAreaName != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    '${p.latitude.toStringAsFixed(4)}, ${p.longitude.toStringAsFixed(4)}',
+                    style: TextStyle(color: _muted, fontSize: 11),
+                  ),
+                ],
               ],
             ),
           ),
@@ -866,7 +858,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final address = data['address']?.toString() ?? '';
     final ts = data['createdAt'];
     final status = (data['status'] ?? 'Pending').toString();
-    final color = _categoryColors[category] ?? Colors.redAccent;
+    final baseColor = _categoryColors[category] ?? Colors.redAccent;
+    final color = _isDark
+        ? Color.lerp(baseColor, Colors.white, .50)!
+        : baseColor;
     final lat = data['latitude'];
     final lng = data['longitude'];
     final canOpen =
@@ -942,9 +937,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           _chip(
                             status,
                             status == 'Verified'
-                                ? const Color(0xff167047)
+                                ? _successInk
                                 : status == 'Partially Verified'
-                                ? const Color(0xff925000)
+                                ? _warningInk
                                 : _muted,
                           ),
                           if (distance.isNotEmpty) _chip(distance, _blue),
@@ -981,229 +976,151 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ColoredBox(
         color: _surface,
         child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _header(),
-                    const SizedBox(height: 14),
-                    if (user != null) SosChatBanner(uid: user!.uid),
-                    _locationCard(),
-                    const SizedBox(height: 14),
-                    _safetyCard(),
-                    const SizedBox(height: 22),
-                    Material(
-                      color: const Color(0xffB91C1C),
-                      borderRadius: BorderRadius.circular(20),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(20),
-                        onTap: () => _open(const SosScreen()),
-                        child: const Padding(
-                          padding: EdgeInsets.all(18),
-                          child: Row(
+          child: RefreshIndicator(
+            onRefresh: _refreshHome,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _header(),
+                      const SizedBox(height: 14),
+                      if (user != null) SosChatBanner(uid: user!.uid),
+                      _locationCard(),
+                      const SizedBox(height: 14),
+                      _safetyCard(),
+                      const SizedBox(height: 18),
+                      _section('Quick actions'),
+                      const SizedBox(height: 12),
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final columns =
+                              constraints.maxWidth < 300 ||
+                                  MediaQuery.textScalerOf(context).scale(14) >
+                                      18
+                              ? 1
+                              : 2;
+                          final width =
+                              (constraints.maxWidth - (columns - 1) * 12) /
+                              columns;
+                          return Wrap(
+                            spacing: 12,
+                            runSpacing: 12,
                             children: [
-                              Icon(Icons.sos, color: Colors.white, size: 32),
-                              SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Emergency SOS',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                    SizedBox(height: 4),
-                                    Text(
-                                      'Open emergency assistance',
-                                      style: TextStyle(
-                                        color: Color(0xffFEE2E2),
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
+                              SizedBox(
+                                width: width,
+                                child: _action(
+                                  Icons.map_outlined,
+                                  'Live map',
+                                  'Explore your city',
+                                  _blue,
+                                  () => _goToTab(1),
                                 ),
                               ),
-                              Icon(Icons.chevron_right, color: Colors.white),
+                              SizedBox(
+                                width: width,
+                                child: _action(
+                                  Icons.add_location_alt_outlined,
+                                  'Report incident',
+                                  'Share a safety concern',
+                                  _warningInk,
+                                  () => _goToTab(2),
+                                ),
+                              ),
                             ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    _section('Quick actions'),
-                    const SizedBox(height: 12),
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final columns = constraints.maxWidth >= 600
-                            ? 3
-                            : constraints.maxWidth < 260
-                            ? 1
-                            : 2;
-                        final width =
-                            (constraints.maxWidth - (columns - 1) * 12) /
-                            columns;
-                        return Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: [
-                            SizedBox(
-                              width: width,
-                              child: _action(
-                                Icons.map_outlined,
-                                'Live map',
-                                'Explore your city',
-                                _blue,
-                                () => _goToTab(1),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _action(
-                                Icons.add_location_alt_outlined,
-                                'Report incident',
-                                'Share a safety concern',
-                                const Color(0xffB45309),
-                                () => _goToTab(2),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _action(
-                                Icons.local_fire_department_outlined,
-                                'Risk heatmap',
-                                'Explore risk zones',
-                                const Color(0xff7C3AED),
-                                () => _open(const HeatmapScreen()),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _action(
-                                Icons.shield_outlined,
-                                'Safety score',
-                                'Search any area',
-                                const Color(0xff047857),
-                                () => _open(const SafetyScoreScreen()),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _action(
-                                Icons.route_outlined,
-                                'Safer routes',
-                                'Directions on live map',
-                                const Color(0xff0369A1),
-                                () => _goToTab(1),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _action(
-                                Icons.person_outline,
-                                'Profile',
-                                'Manage your account',
-                                _muted,
-                                () => _goToTab(3),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 24),
-                    _section('Recent incidents'),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        TextButton(
-                          onPressed: () => _open(const IncidentHistoryScreen()),
-                          child: const Text('View all'),
-                        ),
-                        TextButton(
-                          onPressed: () => _open(const MyReportsScreen()),
-                          child: const Text('My reports'),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      'Latest community reports · not limited to your area',
-                      style: TextStyle(color: _muted, fontSize: 12),
-                    ),
-                    const SizedBox(height: 12),
-                    if (user == null)
-                      _panel(child: const Text('Sign in to view incidents.'))
-                    else if (_reportsError)
-                      _panel(
-                        child: Column(
-                          children: [
-                            const Text('Could not load recent incidents.'),
-                            TextButton(
-                              onPressed: _listenSafety,
-                              child: const Text('Retry'),
-                            ),
-                          ],
-                        ),
-                      )
-                    else if (_reports == null)
-                      const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(20),
-                          child: CircularProgressIndicator(),
-                        ),
-                      )
-                    else ...[
-                      if (_reportsCached)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            'Showing cached reports',
-                            style: TextStyle(color: _muted),
-                          ),
-                        ),
-                      if (_recent.isEmpty)
-                        _panel(
-                          child: const Text('No community reports available.'),
-                        )
-                      else
-                        ..._recent.map(_recentIncidentCard),
-                    ],
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          await SosPushService.signOut();
-
-                          if (!mounted) return;
-
-                          Navigator.pushAndRemoveUntil(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const LoginScreen(),
-                            ),
-                            (route) => false,
                           );
                         },
-                        icon: const Icon(Icons.logout),
-                        label: const Text('Sign out'),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    Center(
-                      child: Text(
-                        'SafeCity · Community-powered safety',
+                      const SizedBox(height: 12),
+                      _panel(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            _homeLink(
+                              onPressed: () => _open(const HeatmapScreen()),
+                              child: const Text('Risk heatmap'),
+                            ),
+                            _homeLink(
+                              onPressed: () => _goToTab(1),
+                              child: const Text('Safe routes'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      _section('Recent incidents'),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _homeLink(
+                            onPressed: () =>
+                                _open(const IncidentHistoryScreen()),
+                            child: const Text('View all'),
+                          ),
+                          _homeLink(
+                            onPressed: () => _open(const MyReportsScreen()),
+                            child: const Text('My reports'),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        'Latest community reports · not limited to your area',
                         style: TextStyle(color: _muted, fontSize: 12),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      if (user == null)
+                        _panel(child: const Text('Sign in to view incidents.'))
+                      else if (_reportsError)
+                        _panel(
+                          child: Column(
+                            children: [
+                              const Text('Could not load recent incidents.'),
+                              _homeLink(
+                                onPressed: _refreshHome,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (_reports == null)
+                        const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(20),
+                            child: CircularProgressIndicator(),
+                          ),
+                        )
+                      else ...[
+                        if (_reportsCached)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'Showing cached reports',
+                              style: TextStyle(color: _muted),
+                            ),
+                          ),
+                        if (_recent.isEmpty)
+                          _panel(
+                            child: const Text(
+                              'No community reports available.',
+                            ),
+                          )
+                        else
+                          ..._recent.map(_recentIncidentCard),
+                      ],
+                      const SizedBox(height: 12),
+                      Center(
+                        child: Text(
+                          'SafeCity · Community-powered safety',
+                          style: TextStyle(color: _muted, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1232,13 +1149,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Tabs are created the first time they are opened, then kept alive.
   final Set<int> _openedTabs = {0};
 
+  Future<void> _openSos() async {
+    if (_sosOpen || !mounted) return;
+    _sosOpen = true;
+    try {
+      await Navigator.of(
+        context,
+      ).push<void>(MaterialPageRoute(builder: (_) => const SosScreen()));
+    } finally {
+      _sosOpen = false;
+    }
+  }
+
   void _goToTab(int index) {
+    if (index == 3) {
+      unawaited(_openSos());
+      return;
+    }
     if (index != currentIndex) {
       final event = switch (index) {
         0 => AnalyticsEvent.homeOpened,
         1 => AnalyticsEvent.mapOpened,
         2 => AnalyticsEvent.reportOpened,
-        3 => AnalyticsEvent.profileOpened,
+
         _ => null,
       };
 
@@ -1261,12 +1194,90 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Widget _moreBody() => SafeArea(
+    child: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(
+          'More',
+          style: Theme.of(
+            context,
+          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Account, appearance and safety tools',
+          style: TextStyle(color: _muted),
+        ),
+        const SizedBox(height: 16),
+        _panel(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              _moreLink('Profile', Icons.person_outline, const ProfileScreen()),
+              _moreLink(
+                'Settings & appearance',
+                Icons.settings_outlined,
+                const SettingsScreen(),
+              ),
+              _moreLink(
+                'Notifications',
+                Icons.notifications_outlined,
+                const NotificationScreen(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _panel(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              _moreLink(
+                'Risk heatmap',
+                Icons.layers_outlined,
+                const HeatmapScreen(),
+              ),
+              _moreLink(
+                'Safety score details',
+                Icons.shield_outlined,
+                const SafetyScoreScreen(),
+              ),
+              _moreLink(
+                'Incident history',
+                Icons.history,
+                const IncidentHistoryScreen(),
+              ),
+              _moreLink(
+                'My reports',
+                Icons.description_outlined,
+                const MyReportsScreen(),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _moreLink(String label, IconData icon, Widget screen) => ListTile(
+    leading: Icon(icon, color: _blue),
+    title: Text(label),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () {
+      if (screen is ProfileScreen) {
+        AnalyticsService.log(AnalyticsEvent.profileOpened);
+      }
+      _open(screen);
+    },
+  );
+
   Widget _buildTabs(Widget homeBody) {
     Widget tab(int i, Widget Function() build) =>
         _openedTabs.contains(i) ? build() : const SizedBox.shrink();
 
     return PopScope(
-      // Android back on Map/Report/Profile -> go to Home tab first.
+      // Android back on Map/Report/More -> go to Home tab first.
       canPop: currentIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && currentIndex != 0) _goToTab(0);
@@ -1293,7 +1304,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
           tab(2, () => const ReportScreen()),
-          tab(3, () => const ProfileScreen()),
+          const SizedBox.shrink(), // SOS opens a dedicated route.
+          tab(4, _moreBody),
         ],
       ),
     );

@@ -462,7 +462,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'Preferences are stored on this device. Theme toggle applies to Settings only.',
+                    'Appearance preferences are saved on this device and apply across SafeCity.',
                     style: TextStyle(
                       color: _colors.onSurfaceVariant,
                       fontSize: 12,
@@ -478,25 +478,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  // SafeCity Phase 2 polish
   Widget _header(bool detection, bool alerts, bool sharing, bool failed) =>
       Container(
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
-          gradient: AppColors.brandGradient,
+          color: _colors.surface,
+          border: Border.all(color: _colors.outlineVariant),
           borderRadius: BorderRadius.circular(22),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.shield_outlined, color: Colors.white, size: 28),
-                SizedBox(width: 10),
+                Icon(Icons.shield_outlined, color: _colors.primary, size: 24),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     'Your safety controls',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: _colors.onSurface,
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
                     ),
@@ -505,15 +507,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               'Personalize how SafeCity responds and keeps you informed.',
-              style: TextStyle(color: Color(0xFFDCE8FF), fontSize: 13),
+              style: TextStyle(color: _colors.onSurfaceVariant, fontSize: 13),
             ),
             const SizedBox(height: 14),
             if (failed)
-              const Text(
+              Text(
                 'Preference status unavailable',
-                style: TextStyle(color: Colors.white),
+                style: TextStyle(color: _colors.onSurface),
               )
             else
               Wrap(
@@ -531,7 +533,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _status(String label, bool value) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
     decoration: BoxDecoration(
-      color: Colors.white.withValues(alpha: .14),
+      color: _colors.surfaceContainerHighest,
       borderRadius: BorderRadius.circular(12),
     ),
     child: Row(
@@ -540,12 +542,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Icon(
           value ? Icons.check_circle_outline : Icons.pause_circle_outline,
           size: 14,
-          color: Colors.white,
+          color: _colors.onSurfaceVariant,
         ),
         const SizedBox(width: 4),
         Text(
           '$label ${value ? 'on' : 'off'}',
-          style: const TextStyle(color: Colors.white, fontSize: 11),
+          style: TextStyle(color: _colors.onSurface, fontSize: 11),
         ),
       ],
     ),

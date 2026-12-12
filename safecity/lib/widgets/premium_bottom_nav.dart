@@ -1,9 +1,10 @@
+// SafeCity Phase 2 polish
+// SafeCity UI phase 2 — five labelled destinations, no decorative indicator dot.
 import 'package:flutter/material.dart';
 
 class PremiumBottomNav extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
-
   const PremiumBottomNav({
     super.key,
     required this.currentIndex,
@@ -13,133 +14,101 @@ class PremiumBottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(top: BorderSide(color: colors.outlineVariant)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.07),
-            blurRadius: 24,
-            offset: const Offset(0, -5),
-          ),
-        ],
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    const items = [
+      ('Home', Icons.home_outlined, Icons.home_rounded),
+      ('Map', Icons.map_outlined, Icons.map_rounded),
+      (
+        'Report',
+        Icons.add_location_alt_outlined,
+        Icons.add_location_alt_rounded,
       ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
-          child: Row(
-            children: [
-              _navItem(
-                colors: colors,
-                index: 0,
-                icon: Icons.home_outlined,
-                activeIcon: Icons.home_rounded,
-                label: 'Home',
-              ),
-              _navItem(
-                colors: colors,
-                index: 1,
-                icon: Icons.map_outlined,
-                activeIcon: Icons.map_rounded,
-                label: 'Map',
-              ),
-              _navItem(
-                colors: colors,
-                index: 2,
-                icon: Icons.add_location_alt_outlined,
-                activeIcon: Icons.add_location_alt_rounded,
-                label: 'Report',
-              ),
-              _navItem(
-                colors: colors,
-                index: 3,
-                icon: Icons.person_outline_rounded,
-                activeIcon: Icons.person_rounded,
-                label: 'Profile',
-              ),
-            ],
-          ),
+      ('SOS', Icons.sos, Icons.sos),
+      ('More', Icons.menu, Icons.menu_open),
+    ];
+    return Material(
+      color: colors.surface,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-      ),
-    );
-  }
-
-  Widget _navItem({
-    required ColorScheme colors,
-    required int index,
-    required IconData icon,
-    required IconData activeIcon,
-    required String label,
-  }) {
-    final bool selected = currentIndex == index;
-
-    return Expanded(
-      child: Semantics(
-        selected: selected,
-        button: true,
-        label: label,
-        excludeSemantics: true,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(18),
-            onTap: () => onTap(index),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOutCubic,
-                    width: selected ? 62 : 46,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? colors.primaryContainer
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(
-                      selected ? activeIcon : icon,
-                      color: selected
-                          ? colors.primary
-                          : colors.onSurfaceVariant,
-                      size: 25,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                for (var i = 0; i < items.length; i++)
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      selected: currentIndex == i,
+                      label: items[i].$1,
+                      excludeSemantics: true,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => onTap(i),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 56),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: i == 3
+                                        ? const Color(0xffB91C1C)
+                                        : currentIndex == i
+                                        ? colors.primaryContainer
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    currentIndex == i
+                                        ? items[i].$3
+                                        : items[i].$2,
+                                    size: 22,
+                                    color: i == 3
+                                        ? Colors.white
+                                        : currentIndex == i
+                                        ? colors.onPrimaryContainer
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  items[i].$1,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: currentIndex == i
+                                        ? FontWeight.w800
+                                        : FontWeight.w500,
+                                    color: i == 3
+                                        ? (dark
+                                              ? const Color(0xffFCA5A5)
+                                              : const Color(0xffB91C1C))
+                                        : currentIndex == i
+                                        ? (dark
+                                              ? const Color(0xffBFDBFE)
+                                              : const Color(0xff1D4ED8))
+                                        : colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 5),
-                  AnimatedDefaultTextStyle(
-                    duration: const Duration(milliseconds: 200),
-                    style: TextStyle(
-                      color: selected
-                          ? colors.primary
-                          : colors.onSurfaceVariant,
-                      fontSize: 11,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
-                    child: Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOutCubic,
-                    width: selected ? 16 : 0,
-                    height: 3,
-                    decoration: BoxDecoration(
-                      color: selected ? colors.primary : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ],
-              ),
+              ],
             ),
           ),
         ),

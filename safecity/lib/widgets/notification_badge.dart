@@ -1,3 +1,4 @@
+// SafeCity UI phase 2 badge
 import 'package:flutter/material.dart';
 import '../services/notification_service.dart';
 import '../screens/notification_screen.dart';
@@ -47,12 +48,12 @@ class _NotificationBadgeState extends State<NotificationBadge> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: .12),
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(18),
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.notifications_none,
-                  color: Colors.white,
+                  color: Theme.of(context).colorScheme.onSurface,
                 ),
               ),
               if (count > 0 || error)
@@ -73,7 +74,9 @@ class _NotificationBadgeState extends State<NotificationBadge> {
                           ? const Color(0xFFB45309)
                           : const Color(0xFFDC2626),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFF10254C)),
+                      border: Border.all(
+                        color: Theme.of(context).colorScheme.surface,
+                      ),
                     ),
                     child: Text(
                       error
