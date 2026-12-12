@@ -1,4 +1,7 @@
 import '../theme/app_appearance.dart';
+import '../widgets/labeled_choice.dart';
+import '../widgets/surface_section.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -18,6 +21,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   late Stream<NotificationFeed> _stream;
   bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _saving = false;
+  bool _refreshing = false;
   bool _locating = false;
   Position? _position;
   String _locationText = 'Distance unavailable';
@@ -151,6 +155,26 @@ class _NotificationScreenState extends State<NotificationScreen> {
 
   void _retry() => setState(() => _stream = _service.feedStream());
 
+  Future<void> _refresh() async {
+    if (_refreshing || !mounted) return;
+    setState(() => _refreshing = true);
+    try {
+      await _service.refreshFromServer();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not refresh alerts. Check your connection and retry.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Theme(
     data: _theme,
@@ -164,10 +188,14 @@ class _NotificationScreenState extends State<NotificationScreen> {
           appBar: AppBar(
             backgroundColor: colors.surface,
             foregroundColor: colors.onSurface,
-            title: const Text(
-              'Notifications',
-              style: TextStyle(fontWeight: FontWeight.w800),
+            title: const Text('Notifications'),
+            titleTextStyle: _theme.textTheme.titleLarge?.copyWith(
+              color: colors.onSurface,
+              fontWeight: FontWeight.w800,
             ),
+            systemOverlayStyle: _dark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
             actions: [
               IconButton(
                 tooltip: _dark ? 'Light mode' : 'Dark mode',
@@ -206,215 +234,146 @@ class _NotificationScreenState extends State<NotificationScreen> {
                               n.category == _category),
                     )
                     .toList();
-                return Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10254C),
-                          borderRadius: BorderRadius.circular(22),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'YOUR ALERT INBOX',
-                              style: TextStyle(
-                                color: Color(0xFFB9CBE7),
-                                fontSize: 11,
-                                letterSpacing: 1.2,
-                                fontWeight: FontWeight.w700,
+                return RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                          child: SurfaceSection(
+                            title: 'Alert inbox',
+                            children: [
+                              Wrap(
+                                spacing: 12,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    '${feed.unread} unread',
+                                    style: TextStyle(
+                                      color: colors.primary,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  OutlinedButton(
+                                    onPressed: _saving || feed.unread == 0
+                                        ? null
+                                        : () => _mark(
+                                            items
+                                                .where((n) => !n.isRead)
+                                                .map((n) => n.id),
+                                          ),
+                                    child: const Text('Read all'),
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '${feed.unread}',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 32,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                      const Text(
-                                        'Unread alerts',
-                                        style: TextStyle(
-                                          color: Color(0xFFB9CBE7),
-                                        ),
-                                      ),
-                                    ],
+                              Text(
+                                '${items.length} available alerts · Read status on this device',
+                                style: TextStyle(
+                                  color: colors.onSurfaceVariant,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              LabeledChoice(
+                                label: 'Read status',
+                                value: _filter,
+                                options: const {
+                                  'All': 'All alerts',
+                                  'Unread': 'Unread',
+                                  'Read': 'Read',
+                                },
+                                onChanged: (v) => setState(() => _filter = v),
+                              ),
+                              const SizedBox(height: 8),
+                              LabeledChoice(
+                                label: 'Incident category',
+                                value: _category,
+                                options: {for (final c in _categories) c: c},
+                                onChanged: (v) => setState(() => _category = v),
+                              ),
+                              if (_refreshing) const LinearProgressIndicator(),
+                              if (feed.fromCache)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Text(
+                                    'Cached data / waiting for server confirmation',
+                                    style: TextStyle(
+                                      color: colors.onSurfaceVariant,
+                                    ),
                                   ),
                                 ),
-                                FilledButton.tonalIcon(
-                                  onPressed: _saving || feed.unread == 0
-                                      ? null
-                                      : () => _mark(
-                                          items
-                                              .where((n) => !n.isRead)
-                                              .map((n) => n.id),
-                                        ),
-                                  icon: const Icon(Icons.done_all, size: 18),
-                                  label: const Text('Read all'),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              '${items.length} available alerts · Read status on this device',
-                              style: const TextStyle(
-                                color: Color(0xFFB9CBE7),
-                                fontSize: 11,
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  TextButton.icon(
+                                    onPressed: _locating ? null : _locate,
+                                    icon: const Icon(Icons.my_location),
+                                    label: const Text('Update location'),
+                                  ),
+                                  TextButton(
+                                    onPressed: _refreshing ? null : _refresh,
+                                    child: const Text('Refresh alerts'),
+                                  ),
+                                ],
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: SegmentedButton<String>(
-                              showSelectedIcon: false,
-                              segments: const [
-                                ButtonSegment(value: 'All', label: Text('All')),
-                                ButtonSegment(
-                                  value: 'Unread',
-                                  label: Text('Unread'),
+                              Text(
+                                _locationText,
+                                style: TextStyle(
+                                  color: colors.onSurfaceVariant,
+                                  fontSize: 12,
                                 ),
-                                ButtonSegment(
-                                  value: 'Read',
-                                  label: Text('Read'),
-                                ),
-                              ],
-                              selected: {_filter},
-                              onSelectionChanged: (v) =>
-                                  setState(() => _filter = v.first),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              initialValue: _category,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                border: OutlineInputBorder(),
-                                prefixIcon: Icon(Icons.filter_list),
                               ),
-                              items: _categories
-                                  .map(
-                                    (c) => DropdownMenuItem(
-                                      value: c,
-                                      child: Text(
-                                        c,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  )
-                                  .toList(),
-                              onChanged: (v) {
-                                if (v != null) setState(() => _category = v);
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            tooltip: _locationText,
-                            onPressed: _locating ? null : _locate,
-                            icon: const Icon(Icons.my_location),
-                          ),
-                          IconButton(
-                            tooltip: 'Refresh alerts',
-                            onPressed: _retry,
-                            icon: const Icon(Icons.refresh),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (feed.fromCache)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-                        child: Text(
-                          'Cached data / waiting for server confirmation',
-                          style: TextStyle(
-                            color: colors.onSurfaceVariant,
-                            fontSize: 12,
+                            ],
                           ),
                         ),
                       ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '${visible.length} alerts',
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+                          child: Text(
+                            '${visible.length} alerts',
+                            style: _theme.textTheme.titleMedium,
                           ),
-                          Flexible(
-                            child: Text(
-                              _locationText,
-                              textAlign: TextAlign.end,
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontSize: 10,
-                              ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: visible.isEmpty
-                          ? _state(
-                              context,
-                              Icons.notifications_none_rounded,
+                      if (visible.isEmpty)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
                               feed.fromCache
-                                  ? 'Waiting for alerts'
-                                  : 'No matching alerts',
-                              feed.fromCache
-                                  ? 'Server data is not confirmed yet.'
-                                  : 'New incident alerts will appear here.',
-                            )
-                          : ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                              itemCount: visible.length,
-                              itemBuilder: (_, i) {
-                                final n = visible[i];
-                                return NotificationTile(
-                                  key: ValueKey(n.id),
-                                  notification: n,
-                                  distanceMeters: _distance(n),
-                                  onTap: () => _open(n),
-                                  onMarkRead: _saving
-                                      ? null
-                                      : () => _mark([n.id]),
-                                );
-                              },
+                                  ? 'Waiting for alerts. Server data is not confirmed yet.'
+                                  : 'No matching alerts. New incident alerts will appear here.',
+                              textAlign: TextAlign.center,
                             ),
-                    ),
-                  ],
+                          ),
+                        )
+                      else
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                          sliver: SliverList(
+                            delegate: SliverChildBuilderDelegate((_, i) {
+                              final n = visible[i];
+                              return NotificationTile(
+                                key: ValueKey(n.id),
+                                notification: n,
+                                distanceMeters: _distance(n),
+                                onTap: () => _open(n),
+                                onMarkRead: _saving
+                                    ? null
+                                    : () => _mark([n.id]),
+                              );
+                            }, childCount: visible.length),
+                          ),
+                        ),
+                    ],
+                  ),
                 );
               },
             ),

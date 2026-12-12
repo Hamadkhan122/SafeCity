@@ -42,7 +42,10 @@ class NotificationTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final n = notification;
-    final accent = categoryColor(n.category);
+    final base = categoryColor(n.category);
+    final accent = Theme.of(context).brightness == Brightness.dark
+        ? Color.lerp(base, Colors.white, .45)!
+        : base;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
@@ -61,13 +64,13 @@ class NotificationTile extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Container(
-                  width: 46,
-                  height: 46,
+                  width: 38,
+                  height: 38,
                   decoration: BoxDecoration(
                     color: accent.withValues(alpha: .14),
                     borderRadius: BorderRadius.circular(14),
@@ -75,7 +78,7 @@ class NotificationTile extends StatelessWidget {
                   child: Icon(
                     categoryIcon(n.category),
                     color: accent,
-                    size: 25,
+                    size: 21,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -87,9 +90,7 @@ class NotificationTile extends StatelessWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              n.category.toUpperCase(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              n.isRead ? n.category : '${n.category} · Unread',
                               style: TextStyle(
                                 color: colors.onSurfaceVariant,
                                 fontSize: 10,
@@ -98,15 +99,6 @@ class NotificationTile extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (!n.isRead)
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: colors.primary,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
                         ],
                       ),
                       const SizedBox(height: 5),
@@ -178,7 +170,10 @@ class NotificationTile extends StatelessWidget {
                     tooltip: 'Mark as read',
                     onPressed: onMarkRead,
                     icon: Icon(Icons.done, color: colors.primary),
-                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
                   )
                 else
                   Icon(Icons.chevron_right, color: colors.onSurfaceVariant),

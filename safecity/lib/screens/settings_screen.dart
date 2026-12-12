@@ -97,8 +97,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     label: AppSettings.sensitivityLabels[selected],
                     onChanged: (v) => update(() => selected = v.round()),
                   ),
-                  const Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  const Wrap(
+                    spacing: 16,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
                     children: [Text('Low'), Text('Medium'), Text('High')],
                   ),
                   const SizedBox(height: 8),
@@ -332,7 +334,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                   _section('Appearance', 'Theme and readability'),
                   const AppearanceSettings(),
-                  const SizedBox(height: 16),
                   _section('Safety', 'Detection and emergency response'),
                   _group([
                     _switch(
@@ -411,9 +412,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _section('Privacy', 'Control optional data collection'),
                   _group([
                     const AnalyticsConsentTile(),
-                    const Divider(),
                     const CrashlyticsConsentTile(),
-                    const Divider(),
                     const PerformanceConsentTile(),
                   ]),
                   _section('General', 'Tools and app information'),
@@ -481,7 +480,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // SafeCity Phase 2 polish
   Widget _header(bool detection, bool alerts, bool sharing, bool failed) =>
       Container(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: _colors.surface,
           border: Border.all(color: _colors.outlineVariant),
@@ -511,7 +510,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'Personalize how SafeCity responds and keeps you informed.',
               style: TextStyle(color: _colors.onSurfaceVariant, fontSize: 13),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
             if (failed)
               Text(
                 'Preference status unavailable',
@@ -536,24 +535,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       color: _colors.surfaceContainerHighest,
       borderRadius: BorderRadius.circular(12),
     ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          value ? Icons.check_circle_outline : Icons.pause_circle_outline,
-          size: 14,
-          color: _colors.onSurfaceVariant,
-        ),
-        const SizedBox(width: 4),
-        Text(
-          '$label ${value ? 'on' : 'off'}',
-          style: TextStyle(color: _colors.onSurface, fontSize: 11),
-        ),
-      ],
+    child: Text(
+      '$label ${value ? 'on' : 'off'}',
+      style: TextStyle(color: _colors.onSurface, fontSize: 12),
     ),
   );
   Widget _section(String title, String subtitle) => Padding(
-    padding: const EdgeInsets.fromLTRB(4, 24, 4, 9),
+    padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

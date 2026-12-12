@@ -68,6 +68,19 @@ class NotificationService {
     ]);
   }
 
+  /// Explicit refresh only; the existing snapshots subscription remains active.
+  Future<void> refreshFromServer() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) throw StateError('Sign in required');
+    await _collection
+        .orderBy('createdAt', descending: true)
+        .get(const GetOptions(source: Source.server))
+        .timeout(const Duration(seconds: 12));
+    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+      throw StateError('Account changed');
+    }
+  }
+
   Stream<NotificationFeed> feedStream() {
     late final StreamController<NotificationFeed> controller;
     StreamSubscription<User?>? authSub;

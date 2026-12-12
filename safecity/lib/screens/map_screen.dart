@@ -2848,12 +2848,15 @@ class _MapScreenState extends State<MapScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xff0E2A6B),
+      backgroundColor: _mapSurface,
+      useSafeArea: true,
+      showDragHandle: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (c) => StatefulBuilder(
         builder: (c, setSheet) {
+          final colors = Theme.of(c).colorScheme;
           Widget btn(IconData icon, String text, VoidCallback? onTap) =>
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -2861,8 +2864,8 @@ class _MapScreenState extends State<MapScreen> {
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white38),
+                      foregroundColor: colors.onSurface,
+                      side: BorderSide(color: colors.outline),
                       alignment: Alignment.centerLeft,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
@@ -2876,32 +2879,34 @@ class _MapScreenState extends State<MapScreen> {
                 ),
               );
           return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     "Route Test mode",
                     style: TextStyle(
-                      color: Colors.white,
+                      color: colors.onSurface,
                       fontSize: 17,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Local demo incidents only. No Firebase writes. Use while stationary.',
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                    style: TextStyle(
+                      color: colors.onSurfaceVariant,
+                      fontSize: 12,
+                    ),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     value: testMode,
-                    activeThumbColor: Colors.amber,
-                    title: const Text(
+                    title: Text(
                       "Long-press map = add test incident",
-                      style: TextStyle(color: Colors.white),
+                      style: TextStyle(color: colors.onSurface),
                     ),
                     onChanged: (v) {
                       setState(() => testMode = v);
@@ -2910,6 +2915,7 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                   Wrap(
                     spacing: 6,
+                    runSpacing: 6,
                     children: [
                       for (final cat in RouteTestService.categories)
                         ChoiceChip(

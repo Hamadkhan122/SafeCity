@@ -1,4 +1,5 @@
 import '../theme/app_appearance.dart';
+import '../widgets/surface_section.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -411,93 +412,54 @@ class _ProfileAccountState extends State<_ProfileAccount> {
   }
 
   Widget _header(String name, String email) {
+    final colors = Theme.of(context).colorScheme;
     final display = name.isNotEmpty ? name : 'SafeCity user';
     final initialSource = name.isNotEmpty ? name : email;
     final initial = initialSource.isEmpty
         ? 'U'
         : String.fromCharCode(initialSource.runes.first).toUpperCase();
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: AppColors.brandGradient,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.shield_outlined,
-                color: Colors.white70,
-                size: 18,
-              ),
-              const SizedBox(width: 6),
-              const Expanded(
-                child: Text(
-                  'YOUR SAFECITY ACCOUNT',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 11,
-                    letterSpacing: 1,
-                  ),
+    return SurfaceSection(
+      title: 'Your account',
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CircleAvatar(
+              radius: 25,
+              backgroundColor: colors.primaryContainer,
+              foregroundColor: colors.onPrimaryContainer,
+              child: Text(
+                initial,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 20,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 32,
-                backgroundColor: Colors.white.withValues(alpha: .16),
-                child: Text(
-                  initial,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 26,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      display,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                      ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    display,
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
                     ),
-                    if (email.isNotEmpty)
-                      Text(
-                        email,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 13,
-                        ),
-                      ),
-                  ],
-                ),
+                  ),
+                  if (email.isNotEmpty)
+                    Text(
+                      email,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                ],
               ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'Stay informed. Look out for your community.',
-            style: TextStyle(color: Colors.white70, fontSize: 12),
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -624,37 +586,31 @@ class _ProfileAccountState extends State<_ProfileAccount> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: double.infinity,
-            child: _metric(
-              'Total reports',
-              stats.total,
-              Icons.article_outlined,
-              colors.primary,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _metric(
+          _panel(
+            Column(
+              children: [
+                _metric(
+                  'Total reports',
+                  stats.total,
+                  Icons.article_outlined,
+                  colors.primary,
+                ),
+                const Divider(),
+                _metric(
                   'Verified',
                   stats.verified,
                   Icons.verified_outlined,
                   dark ? const Color(0xFF86EFAC) : AppColors.success,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _metric(
+                const Divider(),
+                _metric(
                   'Rejected',
                   stats.rejected,
                   Icons.cancel_outlined,
                   dark ? const Color(0xFFFCA5A5) : AppColors.danger,
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           if (stats.other + stats.partial > 0)
             Padding(
@@ -677,31 +633,29 @@ class _ProfileAccountState extends State<_ProfileAccount> {
     },
   );
 
-  Widget _metric(String label, int count, IconData icon, Color color) => _panel(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, color: color, size: 22),
-        const SizedBox(height: 12),
-        Text(
-          '$count',
-          style: TextStyle(
-            color: color,
-            fontWeight: FontWeight.w800,
-            fontSize: 26,
-          ),
+  Widget _metric(String label, int count, IconData icon, Color color) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 10),
+            Expanded(child: Text(label)),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                '$count',
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
-    ),
-  );
+      );
 }
 
 class _EditProfileSheet extends StatefulWidget {

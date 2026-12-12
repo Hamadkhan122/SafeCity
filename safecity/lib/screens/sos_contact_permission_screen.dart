@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/sos_email_contact_service.dart';
+import '../widgets/surface_section.dart';
 
 class SosContactPermissionScreen extends StatefulWidget {
   const SosContactPermissionScreen({super.key, this.contactEmail});
@@ -127,9 +128,20 @@ class _SosContactPermissionScreenState
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    AppBar header() => AppBar(
+      title: const Text('Online SOS setup'),
+      backgroundColor: colors.surface,
+      foregroundColor: colors.onSurface,
+      titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+        color: colors.onSurface,
+        fontWeight: FontWeight.w700,
+      ),
+    );
     if (!_sameUser) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Online SOS setup')),
+        appBar: header(),
         body: const Center(child: Text('Sign in again.')),
       );
     }
@@ -140,50 +152,62 @@ class _SosContactPermissionScreenState
         target != null &&
         target != SosEmailContactService.normalize(_user?.email ?? '');
     return Scaffold(
-      appBar: AppBar(title: const Text('Online SOS setup')),
+      appBar: header(),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            const Icon(Icons.verified_user_outlined, size: 48),
-            const SizedBox(height: 12),
-            const Text(
-              'Use your existing SafeCity account. No phone OTP or manual account ID is needed. Accept trusted contacts once, before an emergency.',
+            SurfaceSection(
+              title: '1. Verify your account',
+              description:
+                  'Use your existing SafeCity account. No phone OTP or manual account ID is needed. Accept trusted contacts once, before an emergency.',
+              children: [
+                Text(_user?.email ?? 'No account email'),
+                const SizedBox(height: 6),
+                Text(
+                  _verified ? 'Email verified' : 'Email not verified',
+                  style: TextStyle(
+                    color: _verified ? colors.primary : colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (!_verified)
+                  FilledButton(
+                    onPressed: _busy ? null : () => _run(_verification),
+                    child: const Text('Send email verification link'),
+                  ),
+                OutlinedButton(
+                  onPressed: _busy ? null : () => _run(_refresh),
+                  child: const Text('Refresh account status'),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
-            Text(_user?.email ?? 'No account email'),
-            Text(_verified ? 'Email verified' : 'Email not verified'),
-            if (!_verified)
-              FilledButton(
-                onPressed: _busy ? null : () => _run(_verification),
-                child: const Text('Send email verification link'),
-              ),
-            OutlinedButton(
-              onPressed: _busy ? null : () => _run(_refresh),
-              child: const Text('Refresh account status'),
+            SurfaceSection(
+              title: '2. Your emergency contact',
+              children: [
+                Text(
+                  target ??
+                      'Add the contact’s registered email in SOS → Edit contact.',
+                ),
+                const SizedBox(height: 8),
+                FilledButton(
+                  onPressed: canRequest ? () => _run(_request) : null,
+                  child: const Text('Request online connection'),
+                ),
+                OutlinedButton(
+                  onPressed: canRequest ? () => _run(_check) : null,
+                  child: const Text('Check approval'),
+                ),
+              ],
             ),
-            const Divider(height: 32),
+            const SizedBox(height: 12),
             Text(
-              'Your emergency contact',
-              style: Theme.of(context).textTheme.titleMedium,
+              '3. Incoming trusted contact requests',
+              style: theme.textTheme.titleMedium,
             ),
-            Text(
-              target ??
-                  'Add the contact’s registered email in SOS → Edit contact.',
-            ),
-            FilledButton(
-              onPressed: canRequest ? () => _run(_request) : null,
-              child: const Text('Request online connection'),
-            ),
-            OutlinedButton(
-              onPressed: canRequest ? () => _run(_check) : null,
-              child: const Text('Check approval'),
-            ),
-            const Divider(height: 32),
-            Text(
-              'Incoming trusted contact requests',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            const SizedBox(height: 6),
             const Text(
               'Accept only people you know. Acceptance enables online receiving for that account.',
             ),
@@ -205,7 +229,8 @@ class _SosContactPermissionScreenState
                   return const Center(child: CircularProgressIndicator());
                 }
                 final snap = snapshot.data!;
-                if (snap.metadata.isFromCache || snap.metadata.hasPendingWrites) {
+                if (snap.metadata.isFromCache ||
+                    snap.metadata.hasPendingWrites) {
                   return const Text('Waiting for confirmed server requests.');
                 }
                 if (snap.docs.isEmpty) {
@@ -220,37 +245,46 @@ class _SosContactPermissionScreenState
                           final email = (data['ownerEmail'] ?? '').toString();
                           final status = (data['status'] ?? '').toString();
                           final accepted = status == 'accepted';
-                          return Card(
-                            child: ListTile(
-                              title: Text(email),
-                              subtitle: Text(status),
-                              trailing: Wrap(
-                                spacing: 4,
-                                children: [
-                                  if (!accepted)
-                                    TextButton(
-                                      onPressed:
-                                          _busy ||
-                                              !_verified ||
-                                              data['recipientEmail'] !=
-                                                  _user?.email
-                                          ? null
-                                          : () =>
-                                                _decision(doc.id, email, true),
-                                      child: const Text('Accept'),
-                                    ),
-                                  if (status != 'revoked')
-                                    TextButton(
-                                      onPressed: _busy
-                                          ? null
-                                          : () =>
-                                                _decision(doc.id, email, false),
-                                      child: Text(
-                                        accepted ? 'Revoke' : 'Decline',
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: SurfaceSection(
+                              title: email,
+                              children: [
+                                Text('Status: $status'),
+                                Wrap(
+                                  spacing: 4,
+                                  children: [
+                                    if (!accepted)
+                                      TextButton(
+                                        onPressed:
+                                            _busy ||
+                                                !_verified ||
+                                                data['recipientEmail'] !=
+                                                    _user?.email
+                                            ? null
+                                            : () => _decision(
+                                                doc.id,
+                                                email,
+                                                true,
+                                              ),
+                                        child: const Text('Accept'),
                                       ),
-                                    ),
-                                ],
-                              ),
+                                    if (status != 'revoked')
+                                      TextButton(
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _decision(
+                                                doc.id,
+                                                email,
+                                                false,
+                                              ),
+                                        child: Text(
+                                          accepted ? 'Revoke' : 'Decline',
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
                             ),
                           );
                         },

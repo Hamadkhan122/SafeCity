@@ -1,4 +1,6 @@
 import '../theme/app_appearance.dart';
+import '../widgets/labeled_choice.dart';
+import '../widgets/surface_section.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -201,6 +203,10 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
             'AI Test Lab',
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
+          titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+            color: _ink,
+            fontWeight: FontWeight.w800,
+          ),
           actions: [
             IconButton(
               tooltip: _dark ? 'Light mode' : 'Dark mode',
@@ -216,40 +222,11 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: const Color(0xff081B35),
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.science_outlined,
-                      color: Color(0xff93C5FD),
-                      size: 30,
-                    ),
-                    SizedBox(height: 12),
-                    Text(
-                      'On-device diagnostics',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 21,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    SizedBox(height: 6),
-                    Text(
-                      'Test photo evidence locally. No public incident, upload, or account warning is created.',
-                      style: TextStyle(
-                        color: Color(0xffC7D7EC),
-                        fontSize: 13,
-                        height: 1.4,
-                      ),
-                    ),
-                  ],
-                ),
+              const SurfaceSection(
+                title: 'On-device diagnostics',
+                description:
+                    'Test photo evidence locally. No public incident, upload, or account warning is created.',
+                children: [],
               ),
               const SizedBox(height: 14),
               _panel(
@@ -260,18 +237,14 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
                       '01 · Incident category',
                       'Choose the category to test against a camera photo.',
                     ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final (name, icon) in _categories)
-                          ChoiceChip(
-                            avatar: Icon(icon, size: 17),
-                            label: Text(name),
-                            selected: name == _category,
-                            onSelected: _busy ? null : (_) => _select(name),
-                          ),
-                      ],
+                    LabeledChoice(
+                      label: 'Incident category',
+                      showLabel: false,
+                      value: _category,
+                      options: {
+                        for (final (name, _) in _categories) name: name,
+                      },
+                      onChanged: _busy ? null : _select,
                     ),
                   ],
                 ),
