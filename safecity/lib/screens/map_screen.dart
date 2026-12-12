@@ -19,6 +19,8 @@ import '../widgets/emergency_sos_sheet.dart';
 import '../widgets/safety_score_card.dart';
 import '../models/incident_model.dart';
 import '../services/safety_score_service.dart';
+import '../services/heatmap_zone_service.dart';
+import '../widgets/safety_map_search.dart';
 import '../services/phone_service.dart';
 import '../services/share_service.dart';
 import '../services/incident_status_service.dart';
@@ -70,6 +72,9 @@ class MapScreen extends StatefulWidget {
   final Future<void> Function()? refreshDashboardLocation;
   final bool active;
 
+  /// A positive request opens Heatmap; a negative request opens live routes.
+  final int heatmapRequest;
+
   const MapScreen({
     super.key,
     this.focusLat,
@@ -85,6 +90,7 @@ class MapScreen extends StatefulWidget {
     this.dashboardLocationMessage = 'Location unavailable',
     this.refreshDashboardLocation,
     this.active = true,
+    this.heatmapRequest = 0,
   });
 
   @override
@@ -144,6 +150,25 @@ class _MapScreenState extends State<MapScreen> {
   int _routeRequest = 0;
   int _navigationGeneration = 0;
   bool _showEmergencyPlaces = true;
+  bool _heatmapMode = false;
+  bool _heatmapRetrying = false;
+  Timer? _heatmapTimer;
+  String _heatCategory = 'All';
+  int _heatDays = 90;
+  double? _heatRadius;
+  LatLng? _heatAnchor;
+  String _heatAnchorName = 'All reported areas';
+  bool _heatMajorOnly = false;
+  HeatmapZones _heatZones = const HeatmapZones([], 0, 0);
+  bool get _canChangeLayer =>
+      !isNavigating &&
+      !_routeLoading &&
+      routeOptions.isEmpty &&
+      !_sheetOpen &&
+      !_heatmapRetrying;
+  bool get _showHeatmap =>
+      _heatmapMode && !isNavigating && routeOptions.isEmpty && !_routeLoading;
+
   bool get _darkMap => Theme.of(context).brightness == Brightness.dark;
   bool get _searchActive =>
       _searchFocus.hasFocus || searchController.text.trim().isNotEmpty;
@@ -208,6 +233,8 @@ class _MapScreenState extends State<MapScreen> {
   static const Color _mapNavy = Color(0xff081B35);
   static const Color _mapBlue = Color(0xff2563EB);
   ColorScheme get _mapColors => Theme.of(context).colorScheme;
+  Color get _mapActionInk =>
+      _darkMap ? const Color(0xffBFDBFE) : const Color(0xff1D4ED8);
   Color get _mapMuted => _mapColors.onSurfaceVariant;
   Color get _mapInk => _mapColors.onSurface;
   Color get _mapSurface => _mapColors.surface;
@@ -245,6 +272,11 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void initState() {
     super.initState();
+    _heatmapMode = widget.heatmapRequest > 0;
+    if (_heatmapMode) {
+      AnalyticsService.log(AnalyticsEvent.heatmapViewed);
+      _startHeatmapTimer();
+    }
     _searchFocus.addListener(_onSearchFocusChanged);
     _loadCustomIcons();
     unawaited(_loadNightMapStyle());
@@ -264,6 +296,12 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void didUpdateWidget(covariant MapScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.heatmapRequest != widget.heatmapRequest &&
+        widget.heatmapRequest != 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.active) _setHeatmap(widget.heatmapRequest > 0);
+      });
+    }
     if (_usesDashboard &&
         !isNavigating &&
         (oldWidget.dashboardPosition != widget.dashboardPosition ||
@@ -311,6 +349,7 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   void dispose() {
+    _heatmapTimer?.cancel();
     _gpsRefreshTimer?.cancel();
     _searchDebounce?.cancel();
     _searchFocus.removeListener(_onSearchFocusChanged);
@@ -327,21 +366,33 @@ class _MapScreenState extends State<MapScreen> {
   // Custom marker icons (Police / Hospital / Fire)
   // ===============================
   Future<void> _loadCustomIcons() async {
-    policeIcon = await _safeLoadIcon("assets/icons/police.png");
-    hospitalIcon = await _safeLoadIcon("assets/icons/hospital.png");
-    fireIcon = await _safeLoadIcon("assets/icons/firestation.png");
+    policeIcon = await _safeLoadIcon(
+      "assets/icons/police.png",
+      BitmapDescriptor.hueBlue,
+    );
+    hospitalIcon = await _safeLoadIcon(
+      "assets/icons/hospital.png",
+      BitmapDescriptor.hueGreen,
+    );
+    fireIcon = await _safeLoadIcon(
+      "assets/icons/firestation.png",
+      BitmapDescriptor.hueOrange,
+    );
     if (mounted) _rebuildPlaceMarkers();
   }
 
-  Future<BitmapDescriptor> _safeLoadIcon(String path) async {
+  Future<BitmapDescriptor> _safeLoadIcon(
+    String path,
+    double fallbackHue,
+  ) async {
     try {
       return await BitmapDescriptor.asset(
-        const ImageConfiguration(size: Size(30, 30)),
+        const ImageConfiguration(size: Size(40, 40)),
         path,
       );
     } catch (e) {
       debugPrint("custom icon load failed ($path): $e");
-      return BitmapDescriptor.defaultMarker;
+      return BitmapDescriptor.defaultMarkerWithHue(fallbackHue);
     }
   }
 
@@ -500,6 +551,7 @@ class _MapScreenState extends State<MapScreen> {
     _recomputeAreaSafety();
     _rescoreRoutes();
     _checkRouteHazard(force: true);
+    if (_heatmapMode) _refreshHeatmap();
   }
 
   // ===============================
@@ -740,7 +792,7 @@ class _MapScreenState extends State<MapScreen> {
         await widget.refreshDashboardLocation!();
         if (mounted && userInitiated) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || !widget.active) return;
+            if (!mounted || !widget.active || _showHeatmap) return;
             final p = widget.dashboardPosition;
             if (p != null && widget.dashboardLocationFresh) {
               moveCamera(LatLng(p.latitude, p.longitude), 16);
@@ -846,6 +898,7 @@ class _MapScreenState extends State<MapScreen> {
     _rebuildAllMarkers();
     _recomputeAreaSafety();
     if (recenter &&
+        !_showHeatmap &&
         widget.focusLat == null &&
         routeOptions.isEmpty &&
         !_searchActive &&
@@ -2589,88 +2642,96 @@ class _MapScreenState extends State<MapScreen> {
     }
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xff0E2A6B),
+      backgroundColor: _mapSurface,
+      isScrollControlled: true,
+      showDragHandle: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (c) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
-              child: Text(
-                "Choose a route",
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
+        child: FractionallySizedBox(
+          heightFactor: .72,
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: 12),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: Text(
+                  "Choose a route",
+                  style: TextStyle(
+                    color: _mapInk,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
-            ),
-            for (int i = 0; i < routeOptions.length; i++)
-              ListTile(
-                leading: Icon(
-                  i == selectedRouteIndex
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off,
-                  color: Colors.white,
-                ),
-                title: Text(
-                  "Route ${i + 1} · ${routeOptions[i].durationText} · "
-                  "${routeOptions[i].distanceText}",
-                  style: const TextStyle(color: Colors.white),
-                ),
-                subtitle: Text(
-                  "${_reportsReady ? "${routeOptions[i].safety.activeHazardCount > 0 ? "Active hazard · " : ""}${routeOptions[i].safety.incidentsNearRoute} incident(s) near route" : "Safety data unavailable"}"
-                  "${i == _fastestRouteIndex() ? " · fastest" : ""}",
-                  style: const TextStyle(color: Colors.white60),
-                ),
-                trailing: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+              for (int i = 0; i < routeOptions.length; i++)
+                ListTile(
+                  leading: Icon(
+                    i == selectedRouteIndex
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off,
+                    color: _mapInk,
                   ),
-                  decoration: BoxDecoration(
-                    color: _reportsReady && _clearanceAvailable
-                        ? (routeOptions[i].safety.activeHazardCount > 0
-                              ? Colors.redAccent
-                              : _routeColor(routeOptions[i].safety.level))
-                        : const Color(0xffDBEAFE),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    _reportsReady
-                        ? "${_clearanceAvailable ? "" : "~"}${routeOptions[i].safety.score}"
-                        : "—",
-                    style: const TextStyle(
-                      color: Colors.black,
-                      fontWeight: FontWeight.bold,
+                  title: Text(
+                    "Route ${i + 1} · ${routeOptions[i].durationText}\n"
+                    "${routeOptions[i].distanceText}",
+                    style: TextStyle(
+                      color: _mapInk,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-                onTap: () {
-                  Navigator.pop(c);
-                  _selectRoute(i);
-                },
-              ),
-            if (isNavigating)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Colors.white38),
+                  subtitle: Text(
+                    "${_reportsReady ? "${routeOptions[i].safety.activeHazardCount > 0 ? "Active hazard · " : ""}${routeOptions[i].safety.incidentsNearRoute} incident(s) near route" : "Safety data unavailable"}"
+                    "${i == _fastestRouteIndex() ? " · fastest" : ""}",
+                    style: TextStyle(color: _mapMuted),
                   ),
-                  onPressed: () {
+                  trailing: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _reportsReady && _clearanceAvailable
+                          ? (routeOptions[i].safety.activeHazardCount > 0
+                                ? Colors.redAccent
+                                : _routeColor(routeOptions[i].safety.level))
+                          : const Color(0xffDBEAFE),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _reportsReady
+                          ? "${_clearanceAvailable ? "" : "~"}${routeOptions[i].safety.score}"
+                          : "—",
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  onTap: () {
                     Navigator.pop(c);
-                    _rerouteFromHere(reason: "Recalculated");
+                    _selectRoute(i);
                   },
-                  icon: const Icon(Icons.refresh),
-                  label: const Text("Recalculate safest route from here"),
                 ),
-              ),
-          ],
+              if (isNavigating)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _mapActionInk,
+                      side: BorderSide(color: _mapColors.outline),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(c);
+                      _rerouteFromHere(reason: "Recalculated");
+                    },
+                    icon: const Icon(Icons.refresh),
+                    label: const Text("Recalculate safest route from here"),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -3192,8 +3253,8 @@ class _MapScreenState extends State<MapScreen> {
       shadowColor: Colors.black26,
       borderRadius: BorderRadius.circular(15),
       child: SizedBox(
-        width: 44,
-        height: 44,
+        width: 48,
+        height: 48,
         child: IconButton(
           tooltip: tooltip,
           onPressed: onTap,
@@ -3211,7 +3272,7 @@ class _MapScreenState extends State<MapScreen> {
   }) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: _mapSurface,
         borderRadius: BorderRadius.circular(17),
@@ -3227,8 +3288,8 @@ class _MapScreenState extends State<MapScreen> {
       child: Row(
         children: [
           Container(
-            width: 38,
-            height: 38,
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: const EdgeInsets.all(4),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: const Color(0xffFEF3C7),
@@ -3417,7 +3478,7 @@ class _MapScreenState extends State<MapScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
             child: TextField(
               controller: searchController,
               focusNode: _searchFocus,
@@ -3428,7 +3489,7 @@ class _MapScreenState extends State<MapScreen> {
               decoration: InputDecoration(
                 hintText: 'Search anywhere',
                 hintStyle: TextStyle(color: _mapMuted, fontSize: 14),
-                prefixIcon: const Icon(Icons.search_rounded, color: _mapBlue),
+                prefixIcon: Icon(Icons.search_rounded, color: _mapActionInk),
                 suffixIcon: _searchActive
                     ? IconButton(
                         tooltip: 'Close search',
@@ -3437,6 +3498,8 @@ class _MapScreenState extends State<MapScreen> {
                       )
                     : null,
                 filled: false,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
@@ -3488,7 +3551,7 @@ class _MapScreenState extends State<MapScreen> {
               for (final item
                   in searchResults.whereType<Map<String, dynamic>>().take(8))
                 ListTile(
-                  leading: const Icon(Icons.place_outlined, color: _mapBlue),
+                  leading: Icon(Icons.place_outlined, color: _mapActionInk),
                   title: Text(
                     (item['description'] ?? 'Location').toString(),
                     maxLines: 2,
@@ -3504,55 +3567,643 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
+  void _startHeatmapTimer() {
+    _heatmapTimer?.cancel();
+    _heatmapTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && widget.active && _showHeatmap) _refreshHeatmap();
+    });
+  }
+
+  void _setHeatmap(bool value) {
+    if (!mounted || value == _heatmapMode) return;
+    if (!_canChangeLayer) {
+      _mapSnack(
+        'Finish or cancel the current route before switching map views.',
+      );
+      return;
+    }
+    _placeRequest++;
+    _closeMapSearch();
+    setState(() {
+      _heatmapMode = value;
+    });
+    if (value) {
+      AnalyticsService.log(AnalyticsEvent.heatmapViewed);
+      _startHeatmapTimer();
+      _refreshHeatmap();
+      _fitHeatZones();
+    } else {
+      _heatmapTimer?.cancel();
+      _heatmapTimer = null;
+      unawaited(_rebuildIncidentMarkers());
+      unawaited(_rebuildPlaceMarkers());
+    }
+  }
+
+  void _refreshHeatmap() {
+    if (!mounted || !_heatmapMode) return;
+    final finish = PerformanceService.begin(
+      PerformanceOperation.heatmapLoading,
+    );
+    try {
+      final now = DateTime.now();
+      // Like the former heatmap feed, only confirmed public reports count.
+      final source = _clearanceAvailable
+          ? IncidentStatusService.applyStatus(_rawIncidents, _votes)
+          : _rawIncidents;
+      final zones = _reportsReady
+          ? HeatmapZoneService.build(
+              incidents: source,
+              now: now,
+              category: _heatCategory,
+              days: _heatDays,
+              anchor: _heatAnchor,
+              radius: _heatRadius,
+              majorOnly: _heatMajorOnly,
+            )
+          : const HeatmapZones([], 0, 0);
+      final firstZones = _heatZones.visible.isEmpty && zones.visible.isNotEmpty;
+      setState(() => _heatZones = zones);
+      if (firstZones && _heatAnchor == null && widget.active) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.active && _showHeatmap) _fitHeatZones();
+        });
+      }
+    } finally {
+      finish();
+    }
+  }
+
+  Future<void> _retryHeatReports() async {
+    if (!_showHeatmap || !_canChangeLayer) return;
+    setState(() {
+      _heatmapRetrying = true;
+      _reportsReady = false;
+      _heatZones = const HeatmapZones([], 0, 0);
+    });
+    try {
+      await _incidentSub?.cancel();
+      await _votesSub?.cancel();
+      if (!mounted) return;
+      _votes = {};
+      _clearanceAvailable = false;
+      _listenIncidents();
+    } finally {
+      if (mounted) setState(() => _heatmapRetrying = false);
+    }
+  }
+
+  Color _heatColor(int score) => score >= 85
+      ? const Color(0xff16A34A)
+      : score >= 70
+      ? const Color(0xffD4A017)
+      : score >= 40
+      ? const Color(0xffEA580C)
+      : const Color(0xffDC2626);
+
+  String _heatLabel(int score) => score >= 85
+      ? 'Low'
+      : score >= 70
+      ? 'Medium'
+      : score >= 40
+      ? 'Medium-high'
+      : 'High';
+
+  static const double _heatPinZoom = 13;
+
+  double _heatHue(int score) => score >= 85
+      ? BitmapDescriptor.hueGreen
+      : score >= 70
+      ? BitmapDescriptor.hueYellow
+      : score >= 40
+      ? BitmapDescriptor.hueOrange
+      : BitmapDescriptor.hueRed;
+
+  Set<Marker> get _heatmapMarkers => {
+    if (_reportsReady && currentZoom < _heatPinZoom)
+      for (final z in _heatZones.visible)
+        Marker(
+          markerId: MarkerId('heat_zone_${z.id}'),
+          position: z.center,
+          icon: BitmapDescriptor.defaultMarkerWithHue(_heatHue(z.result.score)),
+          consumeTapEvents: true,
+          onTap: () => _heatZoneDetails(z),
+        ),
+    if (meMarker != null) meMarker!,
+    if (_heatAnchor != null && _heatRadius != null)
+      Marker(
+        markerId: const MarkerId('heat_area'),
+        position: _heatAnchor!,
+        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+        infoWindow: InfoWindow(title: _heatAnchorName),
+      ),
+  };
+
+  Set<Circle> get _heatmapCircles => {
+    if (_reportsReady)
+      for (final z in _heatZones.visible) ...[
+        Circle(
+          circleId: CircleId('heat_outer_${z.id}'),
+          center: z.center,
+          radius: HeatmapZoneService.zoneRadius,
+          fillColor: _heatColor(z.result.score).withValues(alpha: .18),
+          strokeColor: _heatColor(z.result.score).withValues(alpha: .90),
+          strokeWidth: 2,
+        ),
+        Circle(
+          circleId: CircleId('heat_inner_${z.id}'),
+          center: z.center,
+          radius: 350,
+          zIndex: 2,
+          strokeWidth: 3,
+          consumeTapEvents: true,
+          fillColor: _heatColor(z.result.score).withValues(alpha: .45),
+          strokeColor: _heatColor(z.result.score),
+          onTap: () => _heatZoneDetails(z),
+        ),
+      ],
+  };
+
+  void _selectHeatArea(LatLng point, String name) {
+    if (!_showHeatmap) return;
+    setState(() {
+      _heatAnchor = point;
+      _heatAnchorName = name;
+      _heatRadius ??= 3000;
+    });
+    _refreshHeatmap();
+    moveCamera(point, 13);
+  }
+
+  void _fitHeatZones() {
+    final map = mapController;
+    if (map == null) return;
+    final points = _heatZones.visible.map((z) => z.center).toList();
+    if (points.isEmpty) {
+      if (_heatAnchor != null) moveCamera(_heatAnchor!, 13);
+      return;
+    }
+    if (points.length == 1) {
+      moveCamera(points.first, 14);
+      return;
+    }
+    var minLat = 90.0, maxLat = -90.0, minLng = 180.0, maxLng = -180.0;
+    for (final p in points) {
+      minLat = math.min(minLat, p.latitude);
+      maxLat = math.max(maxLat, p.latitude);
+      minLng = math.min(minLng, p.longitude);
+      maxLng = math.max(maxLng, p.longitude);
+    }
+    if (maxLng - minLng > 180) {
+      moveCamera(points.first, 5);
+      return;
+    }
+    unawaited(
+      map
+          .animateCamera(
+            CameraUpdate.newLatLngBounds(
+              LatLngBounds(
+                southwest: LatLng(
+                  math.max(-90.0, minLat - .01),
+                  math.max(-180.0, minLng - .01),
+                ),
+                northeast: LatLng(
+                  math.min(90.0, maxLat + .01),
+                  math.min(180.0, maxLng + .01),
+                ),
+              ),
+              42,
+            ),
+          )
+          .catchError((Object _) {}),
+    );
+  }
+
+  Widget _layerSelector() => DropdownButton<bool>(
+    value: _heatmapMode,
+    isExpanded: true,
+    items: const [
+      DropdownMenuItem(
+        value: false,
+        child: Text('Live incidents & safe routes'),
+      ),
+      DropdownMenuItem(value: true, child: Text('Risk heatmap')),
+    ],
+    selectedItemBuilder: (_) => const [
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Text('Live map', maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          'Risk heatmap',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    ],
+    onChanged: _canChangeLayer
+        ? (value) {
+            if (value != null) _setHeatmap(value);
+          }
+        : null,
+  );
+
+  void _showHeatFilters() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, updateSheet) {
+          void update(VoidCallback change) {
+            if (!mounted || !_showHeatmap) return;
+            setState(change);
+            _refreshHeatmap();
+            updateSheet(() {});
+          }
+
+          return SafeArea(
+            child: FractionallySizedBox(
+              heightFactor: .72,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                children: [
+                  Text(
+                    'Heatmap filters',
+                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(_heatAnchorName),
+                  const SizedBox(height: 12),
+                  const Text('Incident category'),
+                  DropdownButton<String>(
+                    value: _heatCategory,
+                    isExpanded: true,
+                    items: [
+                      for (final c in ['All', ...SafetyScoreService.categories])
+                        DropdownMenuItem(value: c, child: Text(c)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) {
+                        update(() => _heatCategory = v);
+                      }
+                    },
+                  ),
+                  const Text('Date range'),
+                  DropdownButton<int>(
+                    value: _heatDays,
+                    isExpanded: true,
+                    items: [
+                      for (final d in [1, 7, 30, 90])
+                        DropdownMenuItem(
+                          value: d,
+                          child: Text('Last $d day(s)'),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) {
+                        update(() => _heatDays = v);
+                      }
+                    },
+                  ),
+                  const Text('Area radius'),
+                  DropdownButton<double>(
+                    value: _heatRadius ?? 0.0,
+                    isExpanded: true,
+                    items: [
+                      const DropdownMenuItem(
+                        value: 0.0,
+                        child: Text('All areas'),
+                      ),
+                      for (final km in [1, 3, 5, 10])
+                        DropdownMenuItem(
+                          value: km * 1000.0,
+                          child: Text('$km km'),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v == null) return;
+                      if (v > 0 && _heatAnchor == null) {
+                        Navigator.pop(sheetContext);
+                        _mapSnack('Search or tap an area first.');
+                        return;
+                      }
+                      update(() {
+                        _heatRadius = v == 0 ? null : v;
+                        if (v == 0) {
+                          _heatAnchor = null;
+                          _heatAnchorName = 'All reported areas';
+                        }
+                      });
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Major risk zones only'),
+                    value: _heatMajorOnly,
+                    onChanged: (v) => update(() => _heatMajorOnly = v),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(sheetContext),
+                    child: const Text('Done'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _heatmapPanel() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        children: [
+          Expanded(child: _layerSelector()),
+          const SizedBox(width: 8),
+          TextButton.icon(
+            onPressed: _showHeatFilters,
+            icon: const Icon(Icons.tune, size: 18),
+            label: const Text('Filters'),
+          ),
+        ],
+      ),
+      SafetyMapSearch(onSelected: _selectHeatArea),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text(
+          '$_heatAnchorName · $_heatCategory · ${_heatDays}d${_heatMajorOnly ? ' · Major only' : ''}',
+          style: TextStyle(color: _mapMuted, fontSize: 12),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    ],
+  );
+
+  Widget _heatmapBottom() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (!_reportsReady) ...[
+        const Text(
+          'Confirmed incident reports unavailable. No risk estimate yet.',
+        ),
+        TextButton(
+          onPressed: _heatmapRetrying ? null : _retryHeatReports,
+          child: const Text('Retry reports'),
+        ),
+      ] else ...[
+        Text(
+          _heatZones.visible.isEmpty
+              ? (_heatZones.matchingReports == 0
+                    ? 'No matching reported incidents.'
+                    : 'No major zones in this selection.')
+              : '${_heatZones.visible.length} of ${_heatZones.totalZones} zones · ${_heatZones.matchingReports} matching reports',
+          style: TextStyle(color: _mapInk, fontWeight: FontWeight.w700),
+        ),
+        Text(
+          _clearanceAvailable
+              ? 'Reported risk only · 700 m overall zone scores'
+              : 'Clearance unavailable · zones are provisional estimates.',
+          style: TextStyle(color: _mapMuted, fontSize: 12),
+        ),
+      ],
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (_reportsReady && _heatZones.visible.isNotEmpty)
+            TextButton(
+              onPressed: _showHeatZoneList,
+              child: const Text('Risk zones'),
+            ),
+          TextButton(onPressed: _fitHeatZones, child: const Text('Fit zones')),
+          TextButton(
+            onPressed: () async {
+              await getCurrentLocation(userInitiated: true);
+              if (!mounted || !_showHeatmap) return;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted || !_showHeatmap || !widget.active) return;
+                final p = currentPosition;
+                if (p != null &&
+                    _locationFresh &&
+                    DateTime.now().difference(p.timestamp) <=
+                        const Duration(minutes: 5)) {
+                  _selectHeatArea(
+                    LatLng(p.latitude, p.longitude),
+                    'Your current area',
+                  );
+                } else {
+                  _mapSnack(
+                    'Fresh GPS location unavailable. Search an area instead.',
+                  );
+                }
+              });
+            },
+            child: const Text('My area'),
+          ),
+          if (!_usesDashboard)
+            _mapControl(
+              icon: Icons.sos_rounded,
+              tooltip: 'Emergency SOS',
+              background: const Color(0xffDC2626),
+              foreground: Colors.white,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SosScreen()),
+              ),
+            ),
+        ],
+      ),
+    ],
+  );
+
+  Future<void> _showHeatZoneList() async {
+    if (!_reportsReady) return;
+    final selected = await showModalBottomSheet<HeatmapZone>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: .7,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(
+                'Reported risk zones',
+                style: Theme.of(sheetContext).textTheme.titleLarge,
+              ),
+              for (final z in _heatZones.visible)
+                ListTile(
+                  title: Text(z.name),
+                  subtitle: Text(
+                    '${_clearanceAvailable ? _heatLabel(z.result.score) : 'Estimated'} · ${z.reports.length} reports',
+                  ),
+                  trailing: Text('${z.result.score}/100'),
+                  onTap: () => Navigator.pop(sheetContext, z),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || selected == null || !_showHeatmap || !_reportsReady) return;
+    final matches = _heatZones.visible.where((z) => z.id == selected.id);
+    if (matches.isEmpty) return;
+    moveCamera(matches.first.center, 14.5);
+    _heatZoneDetails(matches.first);
+  }
+
+  void _heatZoneDetails(HeatmapZone zone) {
+    if (!_showHeatmap || !_reportsReady) return;
+    final recent = [...zone.reports]
+      ..sort(
+        (a, b) => (b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0))
+            .compareTo(a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0)),
+      );
+    _heatSheet(zone.name, [
+      Text(
+        '${zone.result.score}/100 · ${_clearanceAvailable ? _heatLabel(zone.result.score) : 'Estimated'}',
+        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+      ),
+      Text('${zone.result.incidentCount} distinct incidents within 700 m'),
+      if (!_clearanceAvailable)
+        const Text('Clearance unavailable; this score is provisional.'),
+      const SizedBox(height: 12),
+      const Text(
+        'Overall category breakdown',
+        style: TextStyle(fontWeight: FontWeight.bold),
+      ),
+      for (final e in zone.result.categoryCounts.entries)
+        ListTile(title: Text(e.key), trailing: Text('${e.value}')),
+      const Divider(),
+      Text('Latest matching reports (${recent.length})'),
+      for (final i in recent.take(5))
+        ListTile(
+          title: Text(i.category),
+          subtitle: Text(
+            '${i.resolved ? 'Cleared / ended' : i.status} · ${i.description}',
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      const Text('Report-based estimate, not a guarantee of safety.'),
+      const SizedBox(height: 12),
+      FilledButton(
+        onPressed: () {
+          Navigator.of(context).pop();
+          _setHeatmap(false);
+          if (!_heatmapMode) {
+            moveCamera(zone.center, 16);
+            _showLocationSheet(zone.center, zone.name, 'Reported risk zone');
+          }
+        },
+        child: const Text('Open incident map / directions'),
+      ),
+    ]);
+  }
+
+  void _showHeatLegend() => _heatSheet('Reported risk levels', [
+    for (final score in [85, 70, 40, 0])
+      ListTile(
+        leading: CircleAvatar(radius: 10, backgroundColor: _heatColor(score)),
+        title: Text(_heatLabel(score)),
+        trailing: Text(
+          score == 85
+              ? '85–100'
+              : score == 70
+              ? '70–84'
+              : score == 40
+              ? '40–69'
+              : '0–39',
+        ),
+      ),
+    const Text(
+      'Each zone uses the overall safety score within 700 m. Filters select displayed zones, not the overall risk calculation. Up to 15 highest-risk matching zones are displayed.',
+    ),
+    const SizedBox(height: 8),
+    const Text(
+      'At low zoom, colored pins mark zone centers. Tap a pin or inner circle for details. The circles keep their original geographic radii.',
+    ),
+    const SizedBox(height: 8),
+    const Text('Reported risk is not a prediction or a guarantee of safety.'),
+  ]);
+
+  void _heatSheet(String title, List<Widget> children) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: .75,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 12),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _mapTopPanel() {
     final counts = _legendCounts;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _mapSearchPanel(),
-        if (!_searchActive && MediaQuery.viewInsetsOf(context).bottom == 0) ...[
-          const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final filter in ['All', ..._incidentTypes])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      showCheckmark: false,
-                      selectedColor: _mapBlue,
-                      backgroundColor: _mapSurface,
-                      side: BorderSide(color: _mapColors.outlineVariant),
-                      label: Text(
-                        filter == 'All'
-                            ? 'All incidents'
-                            : '$filter ${counts[filter] ?? 0}',
-                        style: TextStyle(
-                          color: selectedFilter == filter
-                              ? Colors.white
-                              : _mapInk,
-                          fontSize: 12,
+        if (!_searchActive && MediaQuery.viewInsetsOf(context).bottom == 0)
+          Row(
+            children: [
+              Expanded(child: _layerSelector()),
+              const SizedBox(width: 12),
+              Expanded(
+                child: DropdownButton<String>(
+                  value: selectedFilter,
+                  isExpanded: true,
+                  items: [
+                    for (final filter in ['All', ..._incidentTypes])
+                      DropdownMenuItem(
+                        value: filter,
+                        child: Text(
+                          filter == 'All'
+                              ? 'All incidents'
+                              : '$filter ${counts[filter] ?? 0}',
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      selected: selectedFilter == filter,
-                      onSelected: (_) {
-                        setState(() {
-                          selectedFilter = filter;
-                          _highlight = null;
-                          _highlightPoints = [];
-                          _highlightCircles = {};
-                        });
-                        _refreshFilteredMarkers();
-                      },
-                    ),
-                  ),
-              ],
-            ),
+                  ],
+                  onChanged: (filter) {
+                    if (filter == null) return;
+                    setState(() {
+                      selectedFilter = filter;
+                      _highlight = null;
+                      _highlightPoints = [];
+                      _highlightCircles = {};
+                    });
+                    _refreshFilteredMarkers();
+                  },
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
+        _mapSearchPanel(),
+        if (!_searchActive && MediaQuery.viewInsetsOf(context).bottom == 0) ...[
+          const SizedBox(height: 4),
           _mapSafetyOverlay(),
           if (_highlight != null) ...[
             const SizedBox(height: 6),
@@ -3572,12 +4223,8 @@ class _MapScreenState extends State<MapScreen> {
         if (routeOptions.isNotEmpty) ...[
           Row(
             children: [
-              const CircleAvatar(
-                backgroundColor: Color(0xffDBEAFE),
-                foregroundColor: _mapBlue,
-                child: Icon(Icons.alt_route),
-              ),
-              const SizedBox(width: 10),
+              Icon(Icons.alt_route, color: _mapActionInk, size: 20),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3624,63 +4271,83 @@ class _MapScreenState extends State<MapScreen> {
           ),
           const SizedBox(height: 8),
         ],
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
+        Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
           children: [
             _mapControl(
               icon: Icons.my_location_rounded,
               tooltip: 'Refresh current location',
-              foreground: _mapBlue,
-              onTap: () {
-                unawaited(getCurrentLocation(userInitiated: true));
-              },
+              foreground: _mapColors.primary,
+              onTap: () => unawaited(getCurrentLocation(userInitiated: true)),
             ),
-            _mapControl(
-              icon: Icons.traffic_rounded,
-              tooltip: 'Toggle traffic',
-              foreground: showTraffic ? Colors.green : _mapMuted,
-              onTap: () => setState(() => showTraffic = !showTraffic),
-            ),
-            _mapControl(
-              icon: Icons.local_hospital_outlined,
-              tooltip: 'Toggle nearby emergency places',
-              foreground: _showEmergencyPlaces ? _mapBlue : _mapMuted,
-              onTap: () {
-                setState(() {
-                  _showEmergencyPlaces = !_showEmergencyPlaces;
-                  if (!_showEmergencyPlaces &&
-                      !_incidentTypes.contains(_highlight)) {
-                    _highlight = null;
-                    _highlightPoints = [];
-                    _highlightCircles = {};
-                  }
-                });
-                placeMarkers = {};
-                _rebuildAllMarkers();
-                unawaited(_rebuildPlaceMarkers());
-                if (_showEmergencyPlaces) {
-                  unawaited(loadNearbyPlaces());
+            PopupMenuButton<String>(
+              tooltip: 'Map options',
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [Text('Map options'), Icon(Icons.expand_more)],
+                ),
+              ),
+              onSelected: (value) {
+                switch (value) {
+                  case 'traffic':
+                    setState(() => showTraffic = !showTraffic);
+                    break;
+                  case 'places':
+                    setState(() {
+                      _showEmergencyPlaces = !_showEmergencyPlaces;
+                      if (!_showEmergencyPlaces &&
+                          !_incidentTypes.contains(_highlight)) {
+                        _highlight = null;
+                        _highlightPoints = [];
+                        _highlightCircles = {};
+                      }
+                    });
+                    placeMarkers = {};
+                    _rebuildAllMarkers();
+                    unawaited(_rebuildPlaceMarkers());
+                    if (_showEmergencyPlaces) unawaited(loadNearbyPlaces());
+                    break;
+                  case 'reload':
+                    placesLoaded = false;
+                    unawaited(loadNearbyPlaces());
+                    break;
                 }
               },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'traffic',
+                  child: Text(showTraffic ? 'Hide traffic' : 'Show traffic'),
+                ),
+                PopupMenuItem(
+                  value: 'places',
+                  child: Text(
+                    _showEmergencyPlaces
+                        ? 'Hide nearby help'
+                        : 'Show nearby help',
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'reload',
+                  child: Text('Reload nearby help'),
+                ),
+              ],
             ),
-            _mapControl(
-              icon: Icons.refresh_rounded,
-              tooltip: 'Reload nearby places',
-              onTap: () {
-                placesLoaded = false;
-                loadNearbyPlaces();
-              },
-            ),
-            _mapControl(
-              icon: Icons.sos_rounded,
-              tooltip: 'Emergency SOS',
-              background: const Color(0xffDC2626),
-              foreground: Colors.white,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SosScreen()),
+            if (!_usesDashboard)
+              _mapControl(
+                icon: Icons.sos_rounded,
+                tooltip: 'Emergency SOS',
+                background: const Color(0xffDC2626),
+                foreground: Colors.white,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SosScreen()),
+                ),
               ),
-            ),
           ],
         ),
       ],
@@ -3719,7 +4386,7 @@ class _MapScreenState extends State<MapScreen> {
             incidents: incidents,
           );
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+      padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
       decoration: BoxDecoration(
         color: _mapSurface,
         borderRadius: BorderRadius.circular(20),
@@ -3727,7 +4394,11 @@ class _MapScreenState extends State<MapScreen> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.navigation, color: Colors.green),
+          Icon(
+            Icons.navigation,
+            color: _darkMap ? const Color(0xff86EFAC) : const Color(0xff166534),
+            size: 20,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -3764,7 +4435,7 @@ class _MapScreenState extends State<MapScreen> {
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.red,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
               ),
@@ -3810,6 +4481,7 @@ class _MapScreenState extends State<MapScreen> {
   Widget _hazardBanner() {
     final h = _hazard;
     final proposal = _proposalUsable ? _proposedRoute : null;
+    final menuCandidates = List<_RouteOption>.of(_proposalOptions);
     final me = currentPosition;
     final clearCount = me == null
         ? 0
@@ -3835,9 +4507,11 @@ class _MapScreenState extends State<MapScreen> {
           children: [
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.warning_amber_rounded,
-                  color: Color(0xffB91C1C),
+                  color: _darkMap
+                      ? const Color(0xffFCA5A5)
+                      : const Color(0xffB91C1C),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -3879,50 +4553,76 @@ class _MapScreenState extends State<MapScreen> {
                 ),
               ),
               if (proposal != null && me != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  'Red: current route · Green: no known active reports · Amber: active reports',
-                  style: TextStyle(color: _mapMuted, fontSize: 11),
-                ),
                 const SizedBox(height: 4),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (int i = 0; i < _proposalOptions.length; i++)
-                        if (_candidateUsable(_proposalOptions[i]))
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              selected: i == _previewIndex,
-                              onSelected: (_) => _previewAlternative(i),
-                              avatar: Icon(
-                                Icons.alt_route,
-                                size: 17,
-                                color: _previewColor(_proposalOptions[i]),
-                              ),
-                              label: Text(
-                                'Route ${i + 1} · ${_proposalOptions[i].durationText}',
-                              ),
+                PopupMenuButton<int>(
+                  tooltip: 'Choose alternative route',
+                  initialValue: _previewIndex,
+                  onSelected: (i) {
+                    if (!mounted) return;
+                    if (i >= _proposalOptions.length ||
+                        i >= menuCandidates.length ||
+                        !identical(_proposalOptions[i], menuCandidates[i])) {
+                      _mapSnack(
+                        'Route choices changed. Open the alternatives again.',
+                      );
+                      return;
+                    }
+                    _previewAlternative(i);
+                  },
+                  itemBuilder: (_) => [
+                    for (int i = 0; i < menuCandidates.length; i++)
+                      if (_candidateUsable(menuCandidates[i]))
+                        PopupMenuItem<int>(
+                          value: i,
+                          child: Text(
+                            'Route ${i + 1} · ${menuCandidates[i].durationText} · ${_candidateHazards(menuCandidates[i], me).isEmpty ? "No known active reports" : "Active reports"}',
+                          ),
+                        ),
+                  ],
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _mapColors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.alt_route, size: 20, color: _mapActionInk),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Route ${_previewIndex + 1} · ${proposal.durationText}',
+                            style: TextStyle(
+                              color: _mapInk,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                    ],
+                        ),
+                        const Icon(Icons.expand_more),
+                      ],
+                    ),
                   ),
                 ),
                 Text(
                   '${proposal.distanceText} · Estimated ${_scoreRoute(points: RouteGuard.remainingRoute(_optionPoints(proposal), _positionPoint(me)), incidents: incidents).score}/100 · ${_candidateHazards(proposal, me).length} active report(s)',
                   style: TextStyle(
-                    color: _previewColor(proposal),
+                    color: _candidateHazards(proposal, me).isEmpty
+                        ? (_darkMap
+                              ? const Color(0xff86EFAC)
+                              : const Color(0xff166534))
+                        : (_darkMap
+                              ? const Color(0xffFCD34D)
+                              : const Color(0xff92400E)),
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 Text(
-                  _detourEstimate(proposal),
-                  style: TextStyle(fontSize: 12, color: _mapInk),
-                ),
-                Text(
-                  'ETA at calculation. Report-based risk is not a safety guarantee.',
+                  'Estimated risk only · not a safety guarantee.',
                   style: TextStyle(color: _mapMuted, fontSize: 11),
                 ),
               ],
@@ -3941,6 +4641,23 @@ class _MapScreenState extends State<MapScreen> {
                     onPressed: _ignoreHazard,
                     child: const Text('Keep route'),
                   ),
+                  if (proposal != null)
+                    TextButton(
+                      onPressed: () => _heatSheet('Alternative route details', [
+                        Text(
+                          'Route ${_previewIndex + 1} · ${proposal.durationText} · ${proposal.distanceText}',
+                        ),
+                        Text(_detourEstimate(proposal)),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Red: current route. Green: no known active reports. Amber: active reports.',
+                        ),
+                        const Text(
+                          'ETA at calculation. Report-based risk is not a safety guarantee.',
+                        ),
+                      ]),
+                      child: const Text('Details'),
+                    ),
                   if (proposal != null)
                     TextButton(
                       onPressed: _findingAlternative || _confirmingRisk
@@ -3983,14 +4700,16 @@ class _MapScreenState extends State<MapScreen> {
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      endDrawer: LegendDrawer(
-        onSelect: _onLegendSelect,
-        selected: _highlight,
-        counts: _legendCounts,
-        darkMode: _darkMap,
-        placesReady: placesLoaded,
-        reportsReady: _reportsReady,
-      ),
+      endDrawer: _showHeatmap
+          ? null
+          : LegendDrawer(
+              onSelect: _onLegendSelect,
+              selected: _highlight,
+              counts: _legendCounts,
+              darkMode: _darkMap,
+              placesReady: placesLoaded,
+              reportsReady: _reportsReady,
+            ),
       appBar: AppBar(
         backgroundColor: _mapSurface,
         foregroundColor: _mapInk,
@@ -3999,44 +4718,25 @@ class _MapScreenState extends State<MapScreen> {
         systemOverlayStyle: _darkMap
             ? SystemUiOverlayStyle.light
             : SystemUiOverlayStyle.dark,
-        toolbarHeight: 60,
-        title: Row(
-          children: [
-            const CircleAvatar(
-              backgroundColor: Color(0xffDBEAFE),
-              foregroundColor: _mapBlue,
-              child: Icon(Icons.map_outlined),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Live Map',
-                    style: TextStyle(
-                      color: _mapInk,
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  Text(
-                    'Explore safely',
-                    style: TextStyle(color: _mapMuted, fontSize: 11),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        toolbarHeight: 52,
+        title: Text(
+          _showHeatmap ? 'Risk heatmap' : 'Explore map',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: _mapInk,
+            fontSize: 19,
+            fontWeight: FontWeight.w800,
+          ),
         ),
         actions: [
-          if (_allowRouteTests)
+          if (_allowRouteTests && !_showHeatmap)
             IconButton(
               tooltip: 'Route Test mode',
               onPressed: _showTestPanel,
               icon: Icon(
                 Icons.science_outlined,
-                color: testMode || _simulating ? Colors.orange : _mapBlue,
+                color: testMode || _simulating ? Colors.orange : _mapActionInk,
               ),
             ),
           IconButton(
@@ -4048,7 +4748,9 @@ class _MapScreenState extends State<MapScreen> {
           ),
           IconButton(
             tooltip: 'Map legend',
-            onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
+            onPressed: _showHeatmap
+                ? _showHeatLegend
+                : () => _scaffoldKey.currentState?.openEndDrawer(),
             icon: const Icon(Icons.layers_outlined),
           ),
         ],
@@ -4065,12 +4767,18 @@ class _MapScreenState extends State<MapScreen> {
                       maxHeight: math.max(
                         0.0,
                         constraints.maxHeight *
-                            (_searchActive || keyboardOpen ? 0.76 : 0.42),
+                            (_searchActive || keyboardOpen ? 0.72 : 0.34),
                       ),
                     ),
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                      child: _mapTopPanel(),
+                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_showHeatmap) _heatmapPanel() else _mapTopPanel(),
+                        ],
+                      ),
                     ),
                   ),
                 if (isNavigating &&
@@ -4080,7 +4788,7 @@ class _MapScreenState extends State<MapScreen> {
                         !_clearanceAvailable))
                   ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxHeight: constraints.maxHeight * 0.38,
+                      maxHeight: constraints.maxHeight * 0.36,
                     ),
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.all(8),
@@ -4098,6 +4806,7 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                   ),
                 Expanded(
+                  key: const ValueKey('unified-map-surface'),
                   child: GoogleMap(
                     gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
                       Factory<OneSequenceGestureRecognizer>(
@@ -4119,11 +4828,11 @@ class _MapScreenState extends State<MapScreen> {
                     zoomControlsEnabled: false,
                     compassEnabled: true,
                     mapToolbarEnabled: false,
-                    trafficEnabled: showTraffic,
+                    trafficEnabled: !_showHeatmap && showTraffic,
                     buildingsEnabled: false,
-                    markers: markers,
+                    markers: _showHeatmap ? _heatmapMarkers : markers,
                     polylines: _visiblePolylines,
-                    circles: _highlightCircles,
+                    circles: _showHeatmap ? _heatmapCircles : _highlightCircles,
                     onMapCreated: (controller) {
                       mapController = controller;
                       if (widget.focusLat != null && widget.focusLng != null) {
@@ -4159,6 +4868,10 @@ class _MapScreenState extends State<MapScreen> {
                             }
                           });
                         }
+                      } else if (_showHeatmap) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted && _showHeatmap) _fitHeatZones();
+                        });
                       } else if (currentPosition != null) {
                         moveCamera(
                           LatLng(
@@ -4172,19 +4885,29 @@ class _MapScreenState extends State<MapScreen> {
                     onCameraMove: (position) {
                       _lastCamera = position;
                       final wasVisible = currentZoom >= 15;
+                      final hadHeatPins = currentZoom < _heatPinZoom;
                       currentZoom = position.zoom;
+                      if (_showHeatmap &&
+                          hadHeatPins != (currentZoom < _heatPinZoom)) {
+                        setState(() {});
+                      }
                       if (wasVisible != (currentZoom >= 15)) {
                         _rebuildPlaceMarkers();
                       }
                     },
                     onCameraIdle: () {
+                      if (_showHeatmap) return;
                       _rebuildIncidentMarkers();
                       _rebuildPlaceMarkers();
                       _updateHighlightCircles();
                     },
-                    onTap: _onMapTap,
+                    onTap: _showHeatmap
+                        ? (p) => _selectHeatArea(p, 'Selected area')
+                        : _onMapTap,
                     onLongPress: (p) {
-                      if (_allowRouteTests && testMode) _addTestIncidentAt(p);
+                      if (!_showHeatmap && _allowRouteTests && testMode) {
+                        _addTestIncidentAt(p);
+                      }
                     },
                   ),
                 ),
@@ -4195,12 +4918,16 @@ class _MapScreenState extends State<MapScreen> {
                     elevation: 3,
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxHeight: constraints.maxHeight * 0.38,
+                        maxHeight:
+                            constraints.maxHeight *
+                            (isNavigating ? 0.24 : 0.26),
                       ),
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                        padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
                         child: isNavigating
                             ? _navigationBar()
+                            : _showHeatmap
+                            ? _heatmapBottom()
                             : _mapBottomControls(),
                       ),
                     ),

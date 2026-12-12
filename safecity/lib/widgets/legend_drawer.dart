@@ -130,7 +130,7 @@ class LegendDrawer extends StatelessWidget {
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'Tap a category to highlight its locations on the map. Counts show loaded data, not just markers on screen.',
+                                'Tap a category to highlight locations. Counts reflect loaded data, not just visible markers.',
                                 style: TextStyle(
                                   color: c.onSurface,
                                   fontSize: 12,

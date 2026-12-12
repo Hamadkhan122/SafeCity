@@ -11,7 +11,6 @@ import 'map_screen.dart';
 import 'report_screen.dart';
 import 'profile_screen.dart';
 import 'sos_screen.dart';
-import 'heatmap_screen.dart';
 import 'notification_screen.dart';
 import 'my_reports_screen.dart';
 import 'incident_history_screen.dart';
@@ -1042,11 +1041,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           runSpacing: 4,
                           children: [
                             _homeLink(
-                              onPressed: () => _open(const HeatmapScreen()),
+                              onPressed: () => _requestMapLayer(true),
                               child: const Text('Risk heatmap'),
                             ),
                             _homeLink(
-                              onPressed: () => _goToTab(1),
+                              onPressed: () => _requestMapLayer(false),
                               child: const Text('Safe routes'),
                             ),
                           ],
@@ -1148,6 +1147,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // Tabs are created the first time they are opened, then kept alive.
   final Set<int> _openedTabs = {0};
+  int _mapLayerSerial = 0;
+  int _mapLayerRequest = 0;
+
+  void _requestMapLayer(bool heatmap) {
+    setState(() {
+      _mapLayerSerial++;
+      _mapLayerRequest = heatmap ? _mapLayerSerial : -_mapLayerSerial;
+    });
+    _goToTab(1);
+  }
 
   Future<void> _openSos() async {
     if (_sosOpen || !mounted) return;
@@ -1233,10 +1242,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           padding: EdgeInsets.zero,
           child: Column(
             children: [
-              _moreLink(
-                'Risk heatmap',
-                Icons.layers_outlined,
-                const HeatmapScreen(),
+              ListTile(
+                leading: Icon(Icons.layers_outlined, color: _blue),
+                title: const Text('Risk heatmap'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _requestMapLayer(true),
               ),
               _moreLink(
                 'Safety score details',
@@ -1301,6 +1311,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               dashboardLocationMessage: _locationMessage,
               refreshDashboardLocation: () => _loadLastPosition(request: true),
               active: currentIndex == 1,
+              heatmapRequest: _mapLayerRequest,
             ),
           ),
           tab(2, () => const ReportScreen()),

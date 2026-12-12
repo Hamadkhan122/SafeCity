@@ -21,6 +21,7 @@ class SafetyScoreScreen extends StatefulWidget {
 class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
   final _feed = SafetyEvidenceFeed();
   GoogleMapController? _map;
+  bool _mapVisible = false;
   bool get _dark => Theme.of(context).brightness == Brightness.dark;
   String? _nightStyle;
   bool _locating = false;
@@ -245,91 +246,128 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                       ],
                     ),
                   ),
-                Expanded(
-                  child: Stack(
-                    children: [
-                      GoogleMap(
-                        initialCameraPosition: const CameraPosition(
-                          target: _default,
-                          zoom: 12.8,
-                        ),
-                        style: _dark ? _nightStyle : null,
-                        onMapCreated: (controller) {
-                          _map = controller;
-                          _move();
-                        },
-                        onTap: (p) {
-                          FocusScope.of(context).unfocus();
-                          _select(p, 'Selected location');
-                        },
-                        circles: {
-                          if (point != null)
-                            Circle(
-                              circleId: const CircleId('radius'),
-                              center: point,
-                              radius: _radius,
-                              fillColor: accent.withValues(alpha: .12),
-                              strokeColor: accent,
-                              strokeWidth: 2,
-                            ),
-                        },
-                        markers: {
-                          if (point != null)
-                            Marker(
-                              markerId: const MarkerId('center'),
-                              position: point,
-                              icon: BitmapDescriptor.defaultMarkerWithHue(
-                                BitmapDescriptor.hueAzure,
-                              ),
-                              infoWindow: InfoWindow(title: _name),
-                            ),
-                          for (final i in _nearby)
-                            Marker(
-                              markerId: MarkerId('inc_${i.id}'),
-                              position: LatLng(i.latitude, i.longitude),
-                              icon: BitmapDescriptor.defaultMarkerWithHue(
-                                i.resolved
-                                    ? BitmapDescriptor.hueGreen
-                                    : _hue(i.category),
-                              ),
-                              infoWindow: InfoWindow(
-                                title: i.category,
-                                snippet: i.resolved
-                                    ? 'Cleared / ended'
-                                    : i.status,
-                              ),
-                            ),
-                        },
-                        myLocationEnabled: false,
-                        myLocationButtonEnabled: false,
-                        mapToolbarEnabled: false,
-                        zoomControlsEnabled: false,
-                      ),
-                      Positioned(
-                        right: 12,
-                        bottom: 20,
-                        child: FloatingActionButton.small(
-                          heroTag: 'ss_location',
-                          tooltip: 'My location',
-                          onPressed: _locating ? null : _locate,
-                          child: _locating
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.my_location),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
                 if (!keyboard)
                   Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: _summary(context),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: Icon(
+                            _mapVisible ? Icons.close : Icons.map_outlined,
+                          ),
+                          label: Text(
+                            _mapVisible ? 'Hide map' : 'Choose on map',
+                          ),
+                          onPressed: () => setState(() {
+                            _mapVisible = !_mapVisible;
+                            if (!_mapVisible) _map = null;
+                          }),
+                        ),
+                        TextButton.icon(
+                          onPressed: _locating ? null : _locate,
+                          icon: const Icon(Icons.my_location),
+                          label: const Text('My location'),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_mapVisible)
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        GoogleMap(
+                          initialCameraPosition: const CameraPosition(
+                            target: _default,
+                            zoom: 12.8,
+                          ),
+                          style: _dark ? _nightStyle : null,
+                          onMapCreated: (controller) {
+                            _map = controller;
+                            _move();
+                          },
+                          onTap: (p) {
+                            FocusScope.of(context).unfocus();
+                            _select(p, 'Selected location');
+                          },
+                          circles: {
+                            if (point != null)
+                              Circle(
+                                circleId: const CircleId('radius'),
+                                center: point,
+                                radius: _radius,
+                                fillColor: accent.withValues(alpha: .12),
+                                strokeColor: accent,
+                                strokeWidth: 2,
+                              ),
+                          },
+                          markers: {
+                            if (point != null)
+                              Marker(
+                                markerId: const MarkerId('center'),
+                                position: point,
+                                icon: BitmapDescriptor.defaultMarkerWithHue(
+                                  BitmapDescriptor.hueAzure,
+                                ),
+                                infoWindow: InfoWindow(title: _name),
+                              ),
+                            for (final i in _nearby)
+                              Marker(
+                                markerId: MarkerId('inc_${i.id}'),
+                                position: LatLng(i.latitude, i.longitude),
+                                icon: BitmapDescriptor.defaultMarkerWithHue(
+                                  i.resolved
+                                      ? BitmapDescriptor.hueGreen
+                                      : _hue(i.category),
+                                ),
+                                infoWindow: InfoWindow(
+                                  title: i.category,
+                                  snippet: i.resolved
+                                      ? 'Cleared / ended'
+                                      : i.status,
+                                ),
+                              ),
+                          },
+                          myLocationEnabled: false,
+                          myLocationButtonEnabled: false,
+                          mapToolbarEnabled: false,
+                          zoomControlsEnabled: false,
+                        ),
+                      ],
+                    ),
+                  ),
+                if (!_mapVisible)
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.all(12),
+                      children: [
+                        _summary(context),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Search an area, use your location, or choose on the map. Tap the score to see the breakdown.',
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                        if (result != null)
+                          TextButton(
+                            onPressed: _details,
+                            child: const Text('View safety breakdown'),
+                          ),
+                      ],
+                    ),
+                  )
+                else if (!keyboard)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .27,
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(12),
+                      child: _summary(context),
+                    ),
                   ),
               ],
             ),
@@ -411,7 +449,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                                     ? 'Loading incident reports...'
                                     : _feed.reportsMessage ??
                                           _locationMessage ??
-                                          'Search or tap the map to select an area.')
+                                          'Search an area, use GPS, or choose on the map.')
                               : '${estimate ? "Estimated score" : r.label} | ${r.incidentCount} incidents | $_radiusLabel',
                           style: TextStyle(
                             color: colors.onSurfaceVariant,
