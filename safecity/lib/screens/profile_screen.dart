@@ -1,3 +1,4 @@
+// SAFECITY FINAL CONNECT UI CLEANUP
 import '../theme/app_appearance.dart';
 import '../widgets/surface_section.dart';
 import 'dart:async';
@@ -6,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/sos_push_service.dart';
 import 'package:flutter/material.dart';
+import 'connect_screen.dart';
 import 'package:flutter/services.dart';
 
 import '../services/profile_validation.dart';
@@ -16,7 +18,6 @@ import 'login_screen.dart';
 import 'my_reports_screen.dart';
 import 'settings_screen.dart';
 import 'sos_screen.dart';
-import 'sos_contact_permission_screen.dart';
 
 String _text(Object? value) => value?.toString().trim() ?? '';
 
@@ -270,6 +271,18 @@ class _ProfileAccountState extends State<_ProfileAccount> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
           children: [
             _header(name, email),
+            const SizedBox(height: 12),
+            ListTile(
+              leading: Icon(Icons.qr_code_2, color: colors.primary),
+              title: const Text('SafeCity ID & Connect'),
+              subtitle: const Text(
+                'Share your QR code or manage saved contacts',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(
+                context,
+              ).push(MaterialPageRoute(builder: (_) => const ConnectScreen())),
+            ),
             const SizedBox(height: 14),
             if (snapshot.hasError)
               _notice(
@@ -329,7 +342,7 @@ class _ProfileAccountState extends State<_ProfileAccount> {
                   const Divider(),
                   _info(
                     Icons.contact_emergency_outlined,
-                    'Emergency contact',
+                    'Primary SOS contact',
                     data == null ? 'Unavailable' : contactLabel,
                     accent: data != null && !hasContact ? colors.error : null,
                   ),
@@ -362,23 +375,12 @@ class _ProfileAccountState extends State<_ProfileAccount> {
                   const Divider(),
                   _action(
                     Icons.contact_emergency_outlined,
-                    'Emergency contact',
+                    'Emergency SOS',
                     hasContact
-                        ? 'Manage contact and SOS tools'
-                        : 'Set up your emergency contact',
+                        ? 'Primary contact, alerts and helplines'
+                        : 'Set a primary contact for SMS and automatic SOS',
                     () => _open(const SosScreen()),
                   ),
-                  if (const bool.fromEnvironment(
-                    'SAFECITY_CONTACT_APPROVAL',
-                  )) ...[
-                    const Divider(),
-                    _action(
-                      Icons.verified_user_outlined,
-                      'Trusted SOS Contacts',
-                      'Manage emergency chat permissions',
-                      () => _open(const SosContactPermissionScreen()),
-                    ),
-                  ],
                   const Divider(),
                   _action(
                     Icons.settings_outlined,
@@ -730,6 +732,10 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
             'fullName': name,
             'phone': phone,
             'phoneKey': SosChatService.phoneKey(phone),
+            if (_existingContact &&
+                (contactName != _text(_contact(widget.data)['name']) ||
+                    contactPhone != _text(_contact(widget.data)['phone'])))
+              'emergency_contact.email': '',
             if (contactName.isNotEmpty) 'emergency_contact.name': contactName,
             if (contactPhone.isNotEmpty)
               'emergency_contact.phone': contactPhone,
@@ -842,14 +848,14 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Emergency contact',
+                      'Primary SOS contact',
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      'Enter both a name and a valid phone number. Existing contacts can be changed here.',
+                      'Used for SMS, calls and automatic accident SOS. Manage online contacts in SafeCity Connect.',
                       style: TextStyle(
                         fontSize: 12,
                         color: colors.onSurfaceVariant,

@@ -342,13 +342,55 @@ async function notify(env,auth,data) {
   await env.DB.prepare('UPDATE notification_events SET status=? WHERE event_id=?').bind(status,eventId).run();
   return reply({status});
 }
+// SafeCity Connect notification endpoint. No message text or coordinates in FCM.
+const connectUid = s => typeof s === 'string' && /^[A-Za-z0-9_-]{20,128}$/.test(s);
+async function connectNotify(env,auth,data,deps={doc,adminGet,rate,send}) {
+  const {chatId,messageId}=data;
+  const pair=typeof chatId==='string'?chatId.split('~'):[];
+  if(pair.length!==2 || !pair.every(connectUid) || pair[0]===pair[1] || !validId(messageId)) fail(400,'invalid_message');
+  if(!pair.includes(auth.uid) || parsePart(auth.token.split('.')[1]).email_verified!==true) fail(403,'not_authorized');
+  await deps.rate(env,auth.uid,'connect_notify',60,30);
+  const chat=await deps.doc(auth,'connect_chats',chatId);
+  const p=chat.participants?.arrayValue?.values?.map(v=>v.stringValue);
+  if(!Array.isArray(p)||p.length!==2||!p.every(connectUid)||p[0]===p[1]||!p.includes(auth.uid)||!pair.every(x=>p.includes(x))) fail(403,'not_authorized');
+  const recipient=p.find(x=>x!==auth.uid);
+  const msg=await deps.doc(auth,'connect_chats',chatId,'messages',messageId);
+  const created=Date.parse(msg.createdAt?.timestampValue||'')/1000;
+  if(str(msg,'senderId')!==auth.uid || typeof str(msg,'text')!=='string' || !str(msg,'text').trim() || str(msg,'text').length>2000) fail(403,'not_authorized');
+  if(!Number.isFinite(created)||created<now()-120||created>now()+10) fail(409,'stale_message');
+  // Read private block documents with the existing scoped contact service account.
+  // Fail closed if service account access or Firestore is unavailable.
+  const [a,b,ab,ba]=await Promise.all([
+    deps.adminGet(env,['connect_directory',auth.uid]),deps.adminGet(env,['connect_directory',recipient]),
+    deps.adminGet(env,['connect_private',auth.uid,'blocks',recipient]),deps.adminGet(env,['connect_private',recipient,'blocks',auth.uid])
+  ]);
+  if(a?.enabled?.booleanValue!==true||b?.enabled?.booleanValue!==true||ab!==null||ba!==null) fail(403,'not_authorized');
+  await deps.rate(env,recipient,'connect_inbound',60,60);
+  const eventId=await digest(`connect/${chatId}/${messageId}/${recipient}`);
+  const claim=await env.DB.prepare(`INSERT INTO notification_events (event_id,chat_id,message_id,recipient_id,status,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING`).bind(eventId,chatId,messageId,recipient,'claimed',now()).run();
+  if(claim.meta.changes!==1) return reply({status:'duplicate'});
+  const result=await env.DB.prepare('SELECT token,updated_at FROM device_tokens WHERE user_id=? AND updated_at>=? ORDER BY updated_at DESC LIMIT 3').bind(recipient,now()-7*86400).all();
+  let accepted=0,failed=0;
+  for(const row of result.results||[]) {
+    const still=await env.DB.prepare('SELECT token FROM device_tokens WHERE token=? AND user_id=? AND updated_at=?').bind(row.token,recipient,row.updated_at).first();
+    if(!still) continue;
+    let outcome;
+    try {outcome=await deps.send(env,row.token,{notification:{title:'SafeCity',body:'New Connect message. Open SafeCity to view it.'},data:{kind:'connect_chat',chatId,recipientUid:recipient},android:{priority:'HIGH',ttl:'120s',notification:{visibility:'PRIVATE',tag:`connect-${chatId}`}}});} catch {outcome='failed';}
+    if(outcome==='accepted') accepted++;
+    else {failed++; if(outcome==='unregistered') await env.DB.prepare('DELETE FROM device_tokens WHERE token=? AND user_id=? AND updated_at=?').bind(row.token,recipient,row.updated_at).run();}
+  }
+  const status=accepted>0?(failed?'partial':'accepted'):(failed?'failed':'no_device');
+  await env.DB.prepare('UPDATE notification_events SET status=? WHERE event_id=?').bind(status,eventId).run();
+  return reply({status});
+}
+
 export default {async fetch(req,env) {
   const path=new URL(req.url).pathname;
-  if(req.method==='GET'&&path==='/') return reply({service:'SafeCity Notifications',version:'2.1.0-email-contacts'});
+  if(req.method==='GET'&&path==='/') return reply({service:'SafeCity Notifications',version:'2.2.0-connect'});
   if(req.method==='GET'&&path==='/health') {
     try {account(env);const r=await env.DB.prepare("SELECT COUNT(*) AS total FROM sqlite_master WHERE type='table' AND name IN ('device_tokens','notification_events','push_registration_challenges','push_rate_limits')").first();return reply({service:'SafeCity Notifications',database:r?.total===4?'connected':'incomplete',credentials:'configured',notificationSending:env.PUSH_ENABLED==='true'?'enabled':'disabled',status:r?.total===4?'ready':'not_ready'},r?.total===4?200:503);} catch {return reply({status:'not_ready'},503);}
   }
-  if(req.method!=='POST'||!['/device/challenge','/device/confirm','/device/unregister','/notify','/contact/settings','/contact/resolve','/contact/email'].includes(path)) return reply({error:'not_found'},404);
+  if(req.method!=='POST'||!['/device/challenge','/device/confirm','/device/unregister','/notify','/contact/settings','/contact/resolve','/contact/email','/connect/notify'].includes(path)) return reply({error:'not_found'},404);
   if(env.PUSH_ENABLED!=='true') return reply({error:'sending_disabled'},503);
   try {
     const auth=await identity(req),data=await body(req);
@@ -364,6 +406,10 @@ export default {async fetch(req,env) {
     if(path==='/device/challenge') return await challenge(env,auth,data);
     if(path==='/device/confirm') return await confirm(env,auth,data);
     if(path==='/device/unregister') return await unregister(env,auth,data);
+    if(path==='/connect/notify') {
+      if(env.CONNECT_PUSH_ENABLED!=='true') fail(503,'connect_push_disabled');
+      return await connectNotify(env,auth,data);
+    }
     return await notify(env,auth,data);
   } catch(e) {return e instanceof Fault?reply({error:e.code},e.status):reply({error:'backend_unavailable'},503);}
 }};

@@ -1,6 +1,102 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // SAFECITY CONNECT v1 â€” independent of legacy SOS.
+    function connectSigned() {
+      return request.auth != null && request.auth.token.email_verified == true &&
+        request.auth.uid.matches('^[A-Za-z0-9_-]{20,128}$');
+    }
+    function connectUid(uid) { return uid is string && uid.matches('^[A-Za-z0-9_-]{20,128}$'); }
+    function connectDirectory(uid) {
+      return /databases/$(database)/documents/connect_directory/$(uid);
+    }
+    function connectEnabled(uid) { return exists(connectDirectory(uid)) && get(connectDirectory(uid)).data.enabled == true; }
+    function connectAllowed(a,b) {
+      return connectEnabled(a) && connectEnabled(b) &&
+        !exists(/databases/$(database)/documents/connect_private/$(a)/blocks/$(b)) &&
+        !exists(/databases/$(database)/documents/connect_private/$(b)/blocks/$(a));
+    }
+    match /connect_directory/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || connectSigned());
+      allow list: if false;
+      allow create, update: if connectSigned() && request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['name','enabled']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 80 && request.resource.data.enabled is bool;
+      allow delete: if false;
+    }
+    match /connect_private/{uid}/contacts/{contactId} {
+      allow read, delete: if connectSigned() && request.auth.uid == uid;
+      allow create, update: if connectSigned() && request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['name','phone','peer']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80 &&
+        request.resource.data.phone is string && (request.resource.data.phone == '' || request.resource.data.phone.matches('^[+]?[0-9]{7,15}$')) &&
+        request.resource.data.peer is string &&
+        ((request.resource.data.peer == '' && request.resource.data.phone != '') ||
+         (connectUid(request.resource.data.peer) && request.resource.data.peer != uid && connectEnabled(request.resource.data.peer)));
+    }
+    match /connect_private/{uid}/blocks/{peer} {
+      allow read, delete: if connectSigned() && request.auth.uid == uid;
+      allow create, update: if connectSigned() && request.auth.uid == uid && connectUid(peer) && peer != uid &&
+        request.resource.data.keys().hasOnly(['blocked']) && request.resource.data.blocked == true;
+    }
+    match /connect_chats/{chatId} {
+      // CONNECT LIVE LOCATION v2: only the owner writes; no history stream.
+      match /live/{sender} {
+        function liveParent() { return /databases/$(database)/documents/connect_chats/$(chatId); }
+        function liveMembers() { return get(liveParent()).data.participants; }
+        function liveAllowed() { let p = liveMembers(); return validPair(p) && request.auth.uid in p && sender in p && connectAllowed(p[0],p[1]); }
+        function validLive(d) {
+          return d.keys().hasOnly(['latitude','longitude','updatedAt','expiresAt']) &&
+            d.latitude is number && d.longitude is number && d.latitude >= -90 && d.latitude <= 90 && d.longitude >= -180 && d.longitude <= 180 &&
+            d.updatedAt == request.time && d.expiresAt is timestamp && d.expiresAt > request.time && d.expiresAt <= request.time + duration.value(16,'m');
+        }
+        allow get: if connectSigned() && liveAllowed() &&
+          (!exists(/databases/$(database)/documents/connect_chats/$(chatId)/live/$(sender)) ||
+           (resource.data.expiresAt > request.time && resource.data.updatedAt > request.time - duration.value(90,'s')));
+        allow list: if false;
+        allow create, update: if connectSigned() && request.auth.uid == sender && liveAllowed() && validLive(request.resource.data);
+        allow delete: if connectSigned() && request.auth.uid == sender;
+      }
+
+      function validPair(p) {
+        return p is list && p.size() == 2 && connectUid(p[0]) && connectUid(p[1]) && p[0] != p[1] &&
+          (chatId == p[0] + '~' + p[1] || chatId == p[1] + '~' + p[0]);
+      }
+      function validChat(d) {
+        return d.keys().hasOnly(['participants','updatedAt']) && validPair(d.participants) &&
+          request.auth.uid in d.participants && d.updatedAt == request.time &&
+          connectAllowed(d.participants[0], d.participants[1]);
+      }
+      allow get, list: if connectSigned() && request.auth.uid in resource.data.participants;
+      allow create: if connectSigned() && validChat(request.resource.data);
+      allow update: if connectSigned() && validChat(request.resource.data) && request.resource.data.participants == resource.data.participants;
+      allow delete: if false;
+      match /messages/{messageId} {
+        function parentPath() { return /databases/$(database)/documents/connect_chats/$(chatId); }
+        function memberPath() {
+          return chatId.matches('^' + request.auth.uid + '~[A-Za-z0-9_-]{20,128}$') ||
+            chatId.matches('^[A-Za-z0-9_-]{20,128}~' + request.auth.uid + '$');
+        }
+        function validCoordinates(d) {
+          return (d.latitude == null && d.longitude == null) ||
+            (d.latitude is number && d.longitude is number && d.latitude >= -90 && d.latitude <= 90 && d.longitude >= -180 && d.longitude <= 180);
+        }
+        function messageWrite(d) {
+          let p = getAfter(parentPath()).data.participants;
+          return validPair(p) && request.auth.uid in p && connectAllowed(p[0],p[1]) &&
+            d.keys().hasOnly(['senderId','text','latitude','longitude','createdAt']) &&
+            d.senderId == request.auth.uid && d.text is string && d.text.size() > 0 && d.text.size() <= 2000 &&
+            d.createdAt == request.time && validCoordinates(d);
+        }
+        allow read: if connectSigned() && memberPath() &&
+          (!exists(parentPath()) || request.auth.uid in get(parentPath()).data.participants);
+        allow create: if connectSigned() && messageWrite(request.resource.data);
+        allow update, delete: if false;
+      }
+    }
+    // END SAFECITY CONNECT v1
+
     function signedIn() { return request.auth != null; }
     function member(c) { return signedIn() && request.auth.uid in c.participants; }
     function owner(c) { return signedIn() && c.ownerId == request.auth.uid; }

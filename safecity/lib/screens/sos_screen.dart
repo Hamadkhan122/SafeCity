@@ -1,3 +1,4 @@
+// SAFECITY FINAL CONNECT UI CLEANUP
 import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 // SafeCity - SOS Emergency Screen (SRS 4.7: FR-SOS-01..03, SDD Function 9)
@@ -32,7 +33,7 @@ import '../services/sos_contact_permission_service.dart';
 import '../services/sos_email_contact_service.dart';
 import '../theme/app_theme.dart';
 import 'sos_chat_screen.dart';
-import 'sos_contact_permission_screen.dart';
+import 'connect_screen.dart';
 import 'map_screen.dart';
 
 class _Helpline {
@@ -116,7 +117,6 @@ class _SosScreenState extends State<SosScreen> {
 
   final TextEditingController nameController = TextEditingController();
   final TextEditingController phoneController = TextEditingController();
-  final TextEditingController emailController = TextEditingController();
 
   @override
   void initState() {
@@ -136,7 +136,6 @@ class _SosScreenState extends State<SosScreen> {
     nameController.dispose();
     noteController.dispose();
     phoneController.dispose();
-    emailController.dispose();
     super.dispose();
   }
 
@@ -253,19 +252,10 @@ class _SosScreenState extends State<SosScreen> {
     if (uid == null) return;
     final name = nameController.text.trim();
     final phone = phoneController.text.trim();
-    final rawEmail = emailController.text.trim();
-    final email = SosEmailContactService.normalize(rawEmail);
-    if (rawEmail.isNotEmpty &&
-        (email == null ||
-            email ==
-                SosEmailContactService.normalize(
-                  FirebaseAuth.instance.currentUser?.email ?? '',
-                ))) {
-      _snack(
-        'Enter another user’s registered email or leave it empty for SMS only.',
-      );
-      return;
-    }
+    // Keep a previously approved address only for the unchanged primary contact.
+    final email = name == emergencyContactName && phone == emergencyContactPhone
+        ? emergencyContactEmail
+        : null;
     final error =
         ProfileValidation.name(name) ??
         ProfileValidation.phone(phone, required: true);
@@ -640,7 +630,7 @@ class _SosScreenState extends State<SosScreen> {
           participants.length == 1 &&
           participants.first == uid) {
         return 'SMS-only contact for now. Online recipient not confirmed. '
-            'Use Send SMS or call. Add the registered contact email and complete one-time acceptance in Online SOS setup. Send SOS again after setup to try connecting.';
+            'Use Send SMS or call. For new online emergency messages, use SOS to multiple contacts in SafeCity Connect.';
       }
       if (contact is! String ||
           participants is! List ||
@@ -751,7 +741,7 @@ class _SosScreenState extends State<SosScreen> {
                   Navigator.pop(dialogContext);
                   _goToChat(chatId);
                 },
-                child: const Text('Open chat'),
+                child: const Text('Open SOS session'),
               ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -774,38 +764,24 @@ class _SosScreenState extends State<SosScreen> {
   }
 
   Future<void> _openLiveChat() async {
-    if (openingChat || isSendingSOS || _savingContact || loadingContact) return;
-    final phone = emergencyContactPhone;
+    if (openingChat || isSendingSOS || _savingContact) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null ||
-        _contactOwnerUid != uid ||
-        phone == null ||
-        _contactError ||
-        isEditingContact) {
-      _snack('Save or reload your emergency contact first.');
-      return;
-    }
+    if (uid == null) return;
     setState(() => openingChat = true);
     try {
-      String? id = await SosChatService.activeChatId().timeout(
+      final id = await SosChatService.activeChatId().timeout(
         const Duration(seconds: 12),
       );
-      if (id == null) {
-        final p = await _freshPosition();
-        if (FirebaseAuth.instance.currentUser?.uid != uid) return;
-        id = await SosChatService.startChat(
-          latitude: p?.latitude,
-          longitude: p?.longitude,
-          contactName: emergencyContactName,
-          contactPhone: phone,
-          contactEmail: emergencyContactEmail,
-          reason: 'Emergency chat',
-        ).timeout(const Duration(seconds: 35));
-      }
       if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (id == null) {
+        _snack(
+          'No active previous SOS session. Use SafeCity Connect for new chats.',
+        );
+        return;
+      }
       _goToChat(id);
     } catch (_) {
-      _snack('Could not confirm emergency chat. Call your contact if needed.');
+      _snack('Could not confirm existing SOS session.');
     } finally {
       if (mounted) setState(() => openingChat = false);
     }
@@ -893,7 +869,7 @@ class _SosScreenState extends State<SosScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Alert your saved contact with an SOS message and your current location when available.',
+                      'Send SOS to your primary contact or use SafeCity Connect to alert multiple linked contacts.',
                       style: TextStyle(
                         color: _colors.onSurfaceVariant,
                         height: 1.4,
@@ -945,8 +921,8 @@ class _SosScreenState extends State<SosScreen> {
                 ),
               ),
               _heading(
-                'Emergency contact',
-                'One trusted contact for your SOS alerts',
+                'Primary SOS contact',
+                'Used for SMS, calls and automatic accident SOS',
               ),
               _contactCard(),
               _heading(
@@ -1001,18 +977,47 @@ class _SosScreenState extends State<SosScreen> {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(
-                        Icons.forum_outlined,
-                        color: _colors.primary,
+                        Icons.campaign_outlined,
+                        color: _colors.error,
                       ),
                       title: const Text(
-                        'Emergency live chat',
+                        'SOS to multiple contacts',
                         style: TextStyle(fontWeight: FontWeight.w700),
                       ),
                       subtitle: const Text(
-                        'Open active chat or start a new emergency chat',
+                        'Select saved contacts and send a private emergency message',
                       ),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: busy ? null : _openLiveChat,
+                      onTap: busy
+                          ? null
+                          : () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const ConnectEmergencyScreen(),
+                              ),
+                            ),
+                    ),
+                    const Divider(),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.chat_bubble_outline,
+                        color: _colors.primary,
+                      ),
+                      title: const Text(
+                        'Live Chat — SafeCity Connect',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: const Text(
+                        'Saved contacts, QR linking and private messages',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: busy
+                          ? null
+                          : () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const ConnectScreen(),
+                              ),
+                            ),
                     ),
                     const Divider(),
                     ListTile(
@@ -1040,34 +1045,40 @@ class _SosScreenState extends State<SosScreen> {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(
-                        Icons.verified_user_outlined,
-                        color: _colors.primary,
-                      ),
-                      title: const Text('Online SOS setup'),
-                      subtitle: const Text(
-                        'Manage trusted contacts without phone OTP',
-                      ),
-                      onTap: busy
-                          ? null
-                          : () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => SosContactPermissionScreen(
-                                  contactEmail: emergencyContactEmail,
-                                ),
-                              ),
-                            ),
-                    ),
-                    const Divider(),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
                         Icons.share_location,
                         color: _colors.primary,
                       ),
                       title: const Text('Share current location'),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: busy ? null : _shareMyLocation,
+                    ),
+                    const Divider(),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.history,
+                        color: _colors.onSurfaceVariant,
+                      ),
+                      title: const Text('Previous SOS access'),
+                      subtitle: const Text('Existing sessions and permissions'),
+                      children: [
+                        ListTile(
+                          title: const Text('Resume existing SOS session'),
+                          subtitle: const Text('View or end an active session'),
+                          onTap: busy ? null : _openLiveChat,
+                        ),
+                        ListTile(
+                          title: const Text('Revoke previous permissions'),
+                          onTap: busy
+                              ? null
+                              : () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        const _PreviousSosPermissionsScreen(),
+                                  ),
+                                ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -1187,18 +1198,6 @@ class _SosScreenState extends State<SosScreen> {
                   prefixIcon: Icon(Icons.phone_outlined),
                 ),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: emailController,
-                enabled: !_savingContact,
-                keyboardType: TextInputType.emailAddress,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Registered email (optional)',
-                  prefixIcon: Icon(Icons.email_outlined),
-                  helperText: 'For online SOS; phone is for SMS and calls',
-                ),
-              ),
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: _savingContact ? null : _saveEmergencyContact,
@@ -1235,7 +1234,7 @@ class _SosScreenState extends State<SosScreen> {
                       ),
                     ),
                     Text(emergencyContactPhone ?? ''),
-                    Text(emergencyContactEmail ?? 'SMS / calls only'),
+                    const Text('Primary SOS contact'),
                     if (_contactCached)
                       Text(
                         'Cached contact',
@@ -1260,7 +1259,6 @@ class _SosScreenState extends State<SosScreen> {
                     : () {
                         nameController.text = emergencyContactName ?? '';
                         phoneController.text = emergencyContactPhone ?? '';
-                        emailController.text = emergencyContactEmail ?? '';
                         setState(() => isEditingContact = true);
                       },
                 icon: const Icon(Icons.edit_outlined),
@@ -1371,5 +1369,134 @@ class _SosScreenState extends State<SosScreen> {
         ],
       ),
     ),
+  );
+}
+
+// Existing grants remain revocable. New connections are made in Connect.
+class _PreviousSosPermissionsScreen extends StatefulWidget {
+  const _PreviousSosPermissionsScreen();
+
+  @override
+  State<_PreviousSosPermissionsScreen> createState() =>
+      _PreviousSosPermissionsScreenState();
+}
+
+class _PreviousSosPermissionsScreenState
+    extends State<_PreviousSosPermissionsScreen> {
+  final _uid = FirebaseAuth.instance.currentUser?.uid;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>>? _inbox;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = _uid;
+    _inbox = uid == null ? null : SosEmailContactService.inbox(uid);
+  }
+
+  bool _busy = false;
+  bool get _sameUser =>
+      _uid != null && FirebaseAuth.instance.currentUser?.uid == _uid;
+
+  Future<void> _revoke(String owner, String email) async {
+    if (_busy || !_sameUser) return;
+    setState(() => _busy = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Revoke previous SOS access?'),
+          content: Text(
+            'Stop new legacy SOS updates from $email. Existing history and SafeCity Connect are not changed.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Revoke'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || !_sameUser || confirmed != true) return;
+      await SosEmailContactService.decide(owner, false);
+      if (!mounted || !_sameUser) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Previous permission revoked.')),
+      );
+    } catch (_) {
+      if (mounted && _sameUser) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Revocation not confirmed. Check your connection.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Previous SOS permissions')),
+    body: !_sameUser
+        ? const Center(child: Text('Sign in again.'))
+        : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: _inbox,
+            builder: (context, snapshot) {
+              if (!_sameUser) {
+                return const Center(child: Text('Sign in again.'));
+              }
+              if (snapshot.hasError) {
+                return const Center(child: Text('Permissions unavailable.'));
+              }
+              final data = snapshot.data;
+              if (data == null) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (data.metadata.isFromCache || data.metadata.hasPendingWrites) {
+                return const Center(
+                  child: Text('Connect to confirm previous permissions.'),
+                );
+              }
+              final docs = data.docs
+                  .where((d) => d.data()['status'] != 'revoked')
+                  .toList();
+              return ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  const Text(
+                    'For new contacts, use SafeCity Connect. You can revoke earlier SOS permissions here.',
+                  ),
+                  if (docs.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 16),
+                      child: Text('No previous permissions to revoke.'),
+                    ),
+                  for (final doc in docs)
+                    ListTile(
+                      title: Text(
+                        (doc.data()['ownerEmail'] ?? 'Previous contact')
+                            .toString(),
+                      ),
+                      subtitle: Text((doc.data()['status'] ?? '').toString()),
+                      trailing: TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _revoke(
+                                doc.id,
+                                (doc.data()['ownerEmail'] ?? 'this contact')
+                                    .toString(),
+                              ),
+                        child: const Text('Revoke'),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
   );
 }

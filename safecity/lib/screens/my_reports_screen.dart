@@ -81,15 +81,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   Stream<QuerySnapshot<Map<String, dynamic>>>? _reportsStream;
   late final Stream<User?> _authStream;
 
-  static const _filters = [
-    'All',
-    'Verified',
-    'Rejected',
-    'Pending',
-    'Partially Verified',
-    'Resolved',
-    'Other',
-  ];
+  static const _filters = ['All', 'Verified', 'Rejected'];
   Color get _surface =>
       _dark ? const Color(0xff0B1425) : const Color(0xffF3F6FB);
   Color get _card => _dark ? const Color(0xff142238) : Colors.white;

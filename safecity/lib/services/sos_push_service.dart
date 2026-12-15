@@ -207,16 +207,18 @@ class SosPushService with WidgetsBindingObserver {
   static Future<void> notifyMessage(
     String uid,
     String chatId,
-    String messageId,
-  ) async {
+    String messageId, {
+    bool connect = false,
+  }) async {
     if (!_supported || _loggingOut) return;
     final user = _auth.currentUser;
     if (user == null || user.uid != uid) return;
     try {
-      final status = await _post(user, '/notify', {
-        'chatId': chatId,
-        'messageId': messageId,
-      });
+      final status = await _post(
+        user,
+        connect ? '/connect/notify' : '/notify',
+        {'chatId': chatId, 'messageId': messageId},
+      );
       final result = status['status'];
       const safeStatuses = {
         'sent',
