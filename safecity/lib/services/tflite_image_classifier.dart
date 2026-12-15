@@ -51,9 +51,11 @@
 // rejected), so a photo counts as a screen photo only when:
 //   a) the picture model is very sure (screen >= 0.90), or
 //   b) a laptop / TV / phone / keyboard is visible AND screen >= 0.30, or
-//   c) the texture model finds a pixel grid / moire AND screen >= 0.30.
-// Otherwise the screen score is capped below the reject limit and the
-// category score is measured without the "screen" share.
+//   c) the texture model finds strong pixel-grid / moire evidence on its own.
+//      Texture-only evidence requires a retake but does not warrant a strike.
+// Otherwise the screen decision is capped below the reject limit.
+// Incident category scores retain the original model output; discarding the
+// screen class must not inflate weak incident evidence.
 //
 // Resizing uses area averaging (like the training pipeline). Plain linear
 // sampling of a 12 MP camera photo down to 224 px skips most pixels and
@@ -98,37 +100,75 @@ class TfliteImageClassifier implements ImageClassifier {
     "Fight": "fighting",
   };
 
+  /// Keep the model's original class score. A screen check not finding
+  /// sufficient evidence does not justify redistributing screen probability.
+  static double? incidentCategoryScore(
+    String category,
+    Map<String, double> probabilities,
+  ) {
+    final label = _incidentLabelFor[category];
+    if (label == null) return null;
+    return probabilities[label];
+  }
+
   static const _fightPairAsset = "assets/models/fight_pair.tflite";
   static Interpreter? _fightPairInterpreter;
 
   /// Fight-pair score 0..1 for the two people in [box] (photo-relative).
   static Future<double> _fightPair(img.Image photo, List<double> box) async {
-    final it = _fightPairInterpreter ??= await Interpreter.fromAsset(_fightPairAsset);
+    final it = _fightPairInterpreter ??= await Interpreter.fromAsset(
+      _fightPairAsset,
+    );
     // Crop and its mirror image, averaged (as in testing).
     var sum = 0.0;
     for (final mirror in const [false, true]) {
       final input = _pairCrop(photo, box, mirror: mirror);
       final out = [List<double>.filled(1, 0.0)];
       it.run(input.buffer, out);
+      if (!out[0][0].isFinite) throw StateError("Invalid fight-pair score");
       sum += out[0][0];
     }
     return (sum / 2).clamp(0.0, 1.0).toDouble();
   }
 
   static const _textureAsset = "assets/models/screen_texture.tflite";
-  static const double textureMin = 0.90; // ~1.4 % of real photos reach this
+  static const double textureMin =
+      0.85; // experimental; validate on held-out photos
 
   // Screen decision limits (see SCREEN DECISION above).
   static const double screenSureMin = 0.90; // picture model alone
-  static const double screenWithEvidenceMin = 0.30; // with device / texture
+  static const double screenWithEvidenceMin = 0.30; // with device
+  /// Combine independent recapture evidence. The texture-only branch returns
+  /// a conservative decision score below the strike threshold, not a calibrated
+  /// probability. Exposed for deterministic regression tests.
+  static ({double score, String evidence}) screenDecision({
+    required double modelScreen,
+    required double texture,
+    String? device,
+  }) {
+    if (modelScreen >= screenSureMin) {
+      return (score: modelScreen, evidence: '');
+    }
+    if (device != null && modelScreen >= screenWithEvidenceMin) {
+      return (score: math.max(modelScreen, 0.55), evidence: device);
+    }
+    if (texture >= textureMin) {
+      return (score: 0.55, evidence: 'screen pixel pattern');
+    }
+    return (score: math.min(modelScreen, 0.45), evidence: '');
+  }
+
   static Interpreter? _textureInterpreter;
 
   static Future<double> _textureScore(List<Float32List> patches) async {
-    final it = _textureInterpreter ??= await Interpreter.fromAsset(_textureAsset);
+    final it = _textureInterpreter ??= await Interpreter.fromAsset(
+      _textureAsset,
+    );
     final scores = <double>[];
     for (final p in patches) {
       final out = [List<double>.filled(1, 0.0)];
       it.run(p.buffer, out);
+      if (!out[0][0].isFinite) throw StateError("Invalid texture score");
       scores.add(out[0][0]);
     }
     if (scores.isEmpty) return 0;
@@ -144,15 +184,30 @@ class TfliteImageClassifier implements ImageClassifier {
   static Future<Map<String, double>> _run(_Model m, Float32List input) async {
     final interpreter = _interpreters[m.modelAsset] ??=
         await Interpreter.fromAsset(m.modelAsset);
-    final labels = _labels[m.labelsAsset] ??=
-        (await rootBundle.loadString(m.labelsAsset))
-            .split('\n')
-            .map((e) => e.trim())
-            .where((e) => e.isNotEmpty)
-            .toList();
+    final labels = _labels[m.labelsAsset] ??= (await rootBundle.loadString(
+      m.labelsAsset,
+    )).split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
 
+    final expected = m.modelAsset == _incident.modelAsset
+        ? const [
+            "accident",
+            "fighting",
+            "fire",
+            "normal",
+            "road_damage",
+            "screen",
+            "person",
+          ]
+        : const ["normal", "harassment"];
+    if (labels.length != expected.length ||
+        !labels.toSet().containsAll(expected)) {
+      throw StateError("Unexpected model labels: ${m.labelsAsset}");
+    }
     final output = [List<double>.filled(labels.length, 0.0)];
     interpreter.run(input.buffer, output);
+    if (output[0].any((value) => !value.isFinite)) {
+      throw StateError("Model returned a non-finite score: ${m.modelAsset}");
+    }
 
     return {
       for (var i = 0; i < labels.length; i++)
@@ -204,30 +259,13 @@ class TfliteImageClassifier implements ImageClassifier {
 
     // Evidence-based screen decision.
     final modelScreen = probs["screen"] ?? 0.0;
-    double screenP;
-    String screenEvidence = "";
-    if (modelScreen >= screenSureMin) {
-      screenP = modelScreen; // clearly a photo of a screen
-    } else if (device != null && modelScreen >= screenWithEvidenceMin) {
-      screenP = math.max(modelScreen, 0.55); // rejected; strike from 0.60
-      screenEvidence = device;
-    } else if (texture >= textureMin && modelScreen >= screenWithEvidenceMin) {
-      screenP = 0.55; // rejected, no strike
-      screenEvidence = "screen pixel pattern";
-    } else {
-      // No evidence: not treated as a screen photo (kept below the 0.50
-      // reject limit so it is still visible in the AI Test Lab).
-      screenP = math.min(modelScreen, 0.45);
-    }
-    final isScreen = screenP >= AiveService.screenRejectMin;
-    // When the photo is not a screen photo, measure the category without the
-    // share the model gave to "screen" (otherwise a hazy photo of a real
-    // accident loses its accident score to the screen class).
-    double cat(String label) {
-      final p = probs[label] ?? 0.0;
-      if (isScreen || modelScreen <= 0 || modelScreen >= 1) return p;
-      return (p / (1 - modelScreen)).clamp(0.0, 1.0).toDouble();
-    }
+    final decision = screenDecision(
+      modelScreen: modelScreen,
+      texture: texture,
+      device: device,
+    );
+    final screenP = decision.score;
+    final screenEvidence = decision.evidence;
     final personP = probs["person"] ?? 0.0;
 
     double? raw;
@@ -248,7 +286,8 @@ class TfliteImageClassifier implements ImageClassifier {
           final p = await PoseFightDetector.analyze(prep.pose!);
           poseScore = p.score;
           grab = p.grab;
-          if ((p.score >= AiveService.fightPassMin || p.grab) && p.pair != null) {
+          if ((p.score >= AiveService.fightPassMin || p.grab) &&
+              p.pair != null) {
             try {
               pairScore = await _fightPair(prep.small, p.pair!);
             } catch (e) {
@@ -258,13 +297,16 @@ class TfliteImageClassifier implements ImageClassifier {
           // Contact pose counts only when the fight-pair model agrees that it
           // is a fight and not a handshake / hug.
           final poseFight = AiveService.poseFight(p.score, p.grab, pairScore);
-          raw = math.max(raw, poseFight ? math.max(p.score, pairScore ?? 0.0) : 0.0);
+          raw = math.max(
+            raw,
+            poseFight ? math.max(p.score, pairScore ?? 0.0) : 0.0,
+          );
         } catch (e) {
           // pose model unavailable -> keep the incident model's result
         }
       }
     } else if (_incidentLabelFor.containsKey(category)) {
-      raw = cat(_incidentLabelFor[category]!);
+      raw = incidentCategoryScore(category, probs);
     }
 
     return ImageAnalysis(
@@ -293,8 +335,13 @@ class TfliteImageClassifier implements ImageClassifier {
 /// Photo -> [1, size, size, 3] float32 RGB 0..255 (whole photo resized to
 /// size x size with area averaging, like the training images) and the
 /// letterboxed 320 x 320 input of the pose model / device detector.
-({Float32List input, PoseInput? pose, List<Float32List> patches, img.Image small})? _preprocess(
-    Uint8List bytes, int size, bool withPose) {
+({
+  Float32List input,
+  PoseInput? pose,
+  List<Float32List> patches,
+  img.Image small,
+})?
+_preprocess(Uint8List bytes, int size, bool withPose) {
   final decoded = img.decodeImage(bytes);
   if (decoded == null) return null;
 
@@ -340,7 +387,11 @@ class TfliteImageClassifier implements ImageClassifier {
 /// Crop of the two people found by the pose rule, like the training crops of
 /// the fight-pair model: their joint box, upper 65 % (heads, arms, upper
 /// bodies), 8 % margin, resized to 224 x 224, raw RGB 0..255.
-Float32List _pairCrop(img.Image photo, List<double> box, {bool mirror = false}) {
+Float32List _pairCrop(
+  img.Image photo,
+  List<double> box, {
+  bool mirror = false,
+}) {
   final w = photo.width.toDouble(), h = photo.height.toDouble();
   var x1 = box[0] * w, y1 = box[1] * h, x2 = box[2] * w, y2 = box[3] * h;
   y2 = y1 + 0.65 * (y2 - y1);
@@ -354,7 +405,12 @@ Float32List _pairCrop(img.Image photo, List<double> box, {bool mirror = false}) 
   final int cw = math.max(1, math.min((x2 - x1).round(), photo.width - cx));
   final int ch = math.max(1, math.min((y2 - y1).round(), photo.height - cy));
   final crop = img.copyCrop(photo, x: cx, y: cy, width: cw, height: ch);
-  final r = img.copyResize(crop, width: 224, height: 224, interpolation: img.Interpolation.average);
+  final r = img.copyResize(
+    crop,
+    width: 224,
+    height: 224,
+    interpolation: img.Interpolation.average,
+  );
   final out = Float32List(224 * 224 * 3);
   var i = 0;
   for (var y = 0; y < 224; y++) {

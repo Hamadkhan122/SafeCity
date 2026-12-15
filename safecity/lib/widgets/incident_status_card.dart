@@ -29,20 +29,46 @@ class IncidentStatusCard extends StatefulWidget {
 
 class _IncidentStatusCardState extends State<IncidentStatusCard> {
   bool _sending = false;
+  late Stream<IncidentVotes?> _votesStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscribe();
+  }
+
+  void _subscribe() {
+    _votesStream = IncidentStatusService.watchConfirmedVotesOf(widget.docId);
+  }
+
+  @override
+  void didUpdateWidget(covariant IncidentStatusCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.docId != widget.docId) {
+      _subscribe();
+    }
+  }
 
   Future<void> _vote(bool cleared) async {
     setState(() => _sending = true);
     try {
       await IncidentStatusService.vote(widget.docId, cleared);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(cleared
-              ? "Thanks! Marked as cleared."
-              : "Thanks! Marked as still happening.")));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cleared
+                ? "Thanks! Your cleared vote was saved."
+                : "Thanks! Your still-there vote was saved.",
+          ),
+        ),
+      );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text("Could not save: $e")));
+      debugPrint('Clearance vote failed: ${e.runtimeType}');
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save vote. Try again.')),
+      );
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -50,10 +76,43 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<IncidentVotes>(
-      stream: IncidentStatusService.watchVotesOf(widget.docId),
+    return StreamBuilder<IncidentVotes?>(
+      key: ValueKey(_votesStream),
+      stream: _votesStream,
       builder: (context, snap) {
-        final v = snap.data ?? const IncidentVotes();
+        final colors = Theme.of(context).colorScheme;
+        final v = snap.data;
+        if (snap.hasError || v == null) {
+          return Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Clearance status unconfirmed',
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    snap.hasError
+                        ? 'Unable to load votes. Check connection or Firebase permissions.'
+                        : 'Waiting for server-confirmed votes. Do not assume this incident is cleared.',
+                    style: TextStyle(color: colors.onSurfaceVariant),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => setState(_subscribe),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry clearance'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         final model = IncidentModel(
           id: widget.docId,
           reportId: "",
@@ -71,7 +130,9 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
         );
         final reason = IncidentStatusService.endReason(model, v);
         final active = reason == null;
-        final color = active ? const Color(0xffEF5350) : const Color(0xff2E7D32);
+        final color = active
+            ? const Color(0xffEF5350)
+            : const Color(0xff2E7D32);
 
         return Container(
           padding: const EdgeInsets.all(14),
@@ -85,18 +146,21 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
             children: [
               Row(
                 children: [
-                  Icon(active ? Icons.warning_amber_rounded : Icons.verified,
-                      color: color),
+                  Icon(
+                    active ? Icons.warning_amber_rounded : Icons.verified,
+                    color: color,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       active
                           ? "ACTIVE - avoid this area"
-                          : "CLEARED - area safe again",
+                          : "CLEARED / ENDED - incident status",
                       style: TextStyle(
-                          color: color,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15),
+                        color: color,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ],
@@ -105,15 +169,15 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
               Text(
                 active
                     ? "Still happening? Your answer updates the map and safe "
-                        "routes for everyone."
-                    : (reason ?? ""),
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          "routes for everyone."
+                    : reason,
+                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
               ),
               const SizedBox(height: 6),
               Text(
                 "Answers: ${v.cleared} cleared · ${v.still} still there"
                 "${v.myVote == null ? "" : " · you: ${v.myVote == "cleared" ? "cleared" : "still there"}"}",
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
               ),
               const SizedBox(height: 8),
               Row(
@@ -121,8 +185,9 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
                   Expanded(
                     child: OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white38)),
+                        foregroundColor: colors.onSurface,
+                        side: BorderSide(color: colors.outline),
+                      ),
                       onPressed: _sending ? null : () => _vote(false),
                       icon: const Icon(Icons.report, size: 18),
                       label: const Text("Still there"),
@@ -132,8 +197,9 @@ class _IncidentStatusCardState extends State<IncidentStatusCard> {
                   Expanded(
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xff2E7D32),
-                          foregroundColor: Colors.white),
+                        backgroundColor: const Color(0xff2E7D32),
+                        foregroundColor: Colors.white,
+                      ),
                       onPressed: _sending ? null : () => _vote(true),
                       icon: const Icon(Icons.check_circle, size: 18),
                       label: const Text("Cleared now"),

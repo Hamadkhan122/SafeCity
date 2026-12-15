@@ -7,8 +7,8 @@
 // an honest bad photo or weak GPS):
 //   screen    - photo taken of a laptop / monitor / phone screen
 //   fake_gps  - mock / fake GPS location detected
-//   duplicate - same user, same category, < 200 m, < 30 min
-//   spam      - more than 5 reports in one hour
+//   duplicate - same user, earlier verified report, <= 200 m, <= 3 hours
+//   spam      - attempt after 5 saved reports in one hour
 // All strikes come from AIVE's own checks (no manual / community review).
 //
 // Proof: every strike is stored ON THE REPORT itself
@@ -88,7 +88,7 @@ class ReportStrikeService {
 
   final FirebaseFirestore firestore;
   ReportStrikeService({FirebaseFirestore? firestore})
-      : firestore = firestore ?? FirebaseFirestore.instance;
+    : firestore = firestore ?? FirebaseFirestore.instance;
 
   /// Strike code for an AIVE result, or null if the report was not a
   /// deliberate fake. [flags] are the AIVE flags.
@@ -103,33 +103,37 @@ class ReportStrikeService {
 
   Future<ReporterStanding> standing(String? userId) async {
     if (userId == null) return const ReporterStanding([], null);
-    final since = DateTime.now().subtract(window);
+    final now = DateTime.now();
+    final since = now.subtract(window);
     final snap = await firestore
         .collection("reports")
         .where("userId", isEqualTo: userId)
-        .limit(300)
-        .get()
+        .get(const GetOptions(source: Source.server))
         .timeout(const Duration(seconds: 10));
 
     final strikes = <Strike>[];
     for (final doc in snap.docs) {
       final d = doc.data();
+      if (d["isTest"] == true) continue;
       final reason = d["strike"];
       if (reason is! String || reason.isEmpty) continue;
       final ts = d["createdAt"];
-      final at = ts is Timestamp ? ts.toDate() : DateTime.now();
-      if (at.isBefore(since)) continue;
+      if (ts is! Timestamp) continue;
+      final at = ts.toDate();
+      if (at.isBefore(since) || at.isAfter(now)) continue;
       final aive = d["aive"] is Map ? d["aive"] as Map : const {};
-      strikes.add(Strike(
-        reportId: (d["reportId"] ?? doc.id).toString(),
-        category: (d["category"] ?? "").toString(),
-        reason: reason,
-        at: at,
-        imageUrl: (d["imageUrl"] ?? "").toString(),
-        evidence: ((aive["flags"] as List?) ?? const [])
-            .map((e) => e.toString())
-            .toList(),
-      ));
+      strikes.add(
+        Strike(
+          reportId: (d["reportId"] ?? doc.id).toString(),
+          category: (d["category"] ?? "").toString(),
+          reason: reason,
+          at: at,
+          imageUrl: (d["imageUrl"] ?? "").toString(),
+          evidence: (aive["flags"] is List ? aive["flags"] as List : const [])
+              .map((e) => e.toString())
+              .toList(),
+        ),
+      );
     }
     strikes.sort((a, b) => b.at.compareTo(a.at));
 

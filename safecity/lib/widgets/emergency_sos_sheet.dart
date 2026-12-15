@@ -17,11 +17,13 @@ Future<void> showEmergencySosSheet({
   }) {
     return ListTile(
       leading: CircleAvatar(
-        backgroundColor: color.withOpacity(0.15),
+        backgroundColor: color.withValues(alpha: 0.15),
         child: Icon(icon, color: color),
       ),
       title: Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-      subtitle: Text(place != null ? (place["name"] ?? "Unknown") : "Not found nearby"),
+      subtitle: Text(
+        place != null ? (place["name"] ?? "Unknown") : "Not found nearby",
+      ),
       trailing: place != null ? const Icon(Icons.chevron_right) : null,
       onTap: place != null ? () => onNavigateTo(place) : null,
     );
@@ -29,7 +31,7 @@ Future<void> showEmergencySosSheet({
 
   return showModalBottomSheet<void>(
     context: context,
-    backgroundColor: Colors.white,
+    backgroundColor: Theme.of(context).colorScheme.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
     ),

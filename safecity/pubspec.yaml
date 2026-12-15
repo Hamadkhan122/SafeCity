@@ -2,12 +2,15 @@ name: safecity
 description: "SafeCity FYP Project"
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.8.1
 
 dependencies:
+  flutter_contacts: 1.1.9+2
+  mobile_scanner: 6.0.11
+  qr_flutter: 4.1.0
   flutter:
     sdk: flutter
 
@@ -39,6 +42,11 @@ dependencies:
   # On-device AI (AIVE image verification)
   tflite_flutter: ^0.12.1
   image: ^4.5.0
+  shared_preferences: ^2.5.5
+  firebase_messaging: 15.2.10
+  firebase_analytics: ^11.6.0
+  firebase_crashlytics: ^4.3.10
+  firebase_performance: ^0.10.1+10
 
 dev_dependencies:
   flutter_test:
@@ -55,3 +63,4 @@ flutter:
     - assets/icons/
     - assets/map_styles/night_style.json
     - assets/models/
+    - assets/branding/

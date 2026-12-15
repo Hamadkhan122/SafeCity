@@ -1,364 +1,751 @@
-// SafeCity - Settings
-// Safety: Accident Detection (+ sensitivity), SOS countdown, live location
-// sharing in emergency chat, incident alerts. General: emergency contact,
-// privacy policy, about, logout. Values are stored on the phone.
+import '../widgets/appearance_settings.dart';
+import '../theme/app_appearance.dart';
+import 'dart:async';
 
-import 'package:firebase_auth/firebase_auth.dart';
+import '../services/sos_push_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import '../services/accident_detection_service.dart';
 import '../services/settings_service.dart';
+import '../services/route_demo_access.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_theme.dart';
 import 'ai_test_lab_screen.dart';
 import 'login_screen.dart';
 import 'sos_screen.dart';
+import '../widgets/analytics_consent_tile.dart';
+import '../services/analytics_service.dart';
+import '../widgets/crashlytics_consent_tile.dart';
+import '../widgets/performance_consent_tile.dart';
 
-const _bg = Color(0xff071B52);
-const _card = Color(0xff0E2A6B);
-const _accent = Color(0xff66BB6A);
-
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: _bg,
-      appBar: AppBar(
-        backgroundColor: _bg,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text("Settings",
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-        centerTitle: true,
-      ),
-      body: AnimatedBuilder(
-        animation: Listenable.merge([
-          AppSettings.accidentDetection,
-          AppSettings.sensitivity,
-          AppSettings.sosCountdown,
-          AppSettings.liveLocationSharing,
-          AppSettings.incidentAlerts,
-        ]),
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            _section("Safety"),
-            _group([
-              _switchTile(
-                icon: Icons.car_crash,
-                color: const Color(0xffEF5350),
-                title: "Accident Detection",
-                subtitle: AppSettings.accidentDetection.value
-                    ? "On · Sensitivity: "
-                        "${AppSettings.sensitivityLabels[AppSettings.sensitivity.value]}"
-                    : "Detect sudden impacts and alert your contact",
-                value: AppSettings.accidentDetection.value,
-                onChanged: (v) async {
-                  if (v) {
-                    final ok = await _sensitivityDialog(context);
-                    if (ok == true) await AppSettings.setAccidentDetection(true);
-                  } else {
-                    await AppSettings.setAccidentDetection(false);
-                  }
-                },
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
+  bool _busy = false;
+  String? _error;
+  ThemeData get _theme => _dark ? AppTheme.dark : AppTheme.light;
+  ColorScheme get _colors => _theme.colorScheme;
+  late final Listenable _settings = Listenable.merge([
+    AppSettings.accidentDetection,
+    AppSettings.sensitivity,
+    AppSettings.sosCountdown,
+    AppSettings.liveLocationSharing,
+    AppSettings.incidentAlerts,
+    AppSettings.loadFailed,
+  ]);
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await action();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not complete the change. Check the current setting and try again.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  Future<int?> _chooseSensitivity({required bool enabling}) {
+    int selected = AppSettings.sensitivity.value;
+    return showDialog<int>(
+      context: context,
+      builder: (dialogContext) => Theme(
+        data: _theme,
+        child: StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+            title: Text(
+              enabling ? 'Enable accident detection?' : 'Detection sensitivity',
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Motion sensors can detect sudden impacts while the app is active. False alarms and missed impacts are possible. An actual alert may send SOS after the countdown.',
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    AppSettings.sensitivityLabels[selected],
+                    style: TextStyle(
+                      color: _colors.primary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 20,
+                    ),
+                  ),
+                  Slider(
+                    value: selected.toDouble(),
+                    min: 0,
+                    max: 2,
+                    divisions: 2,
+                    label: AppSettings.sensitivityLabels[selected],
+                    onChanged: (v) => update(() => selected = v.round()),
+                  ),
+                  const Wrap(
+                    spacing: 16,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [Text('Low'), Text('Medium'), Text('High')],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Higher sensitivity reacts to smaller impacts.'),
+                ],
               ),
-              if (AppSettings.accidentDetection.value) ...[
-                _tile(
-                  icon: Icons.tune,
-                  color: const Color(0xffFFA726),
-                  title: "Detection sensitivity",
-                  subtitle: AppSettings
-                      .sensitivityLabels[AppSettings.sensitivity.value],
-                  onTap: () => _sensitivityDialog(context),
-                ),
-                _tile(
-                  icon: Icons.play_circle_outline,
-                  color: const Color(0xff42A5F5),
-                  title: "Test accident alert",
-                  subtitle: "See what happens after an impact",
-                  onTap: () => AccidentDetectionService.showCheck(test: true),
-                ),
-              ],
-              _tile(
-                icon: Icons.timer,
-                color: const Color(0xffAB47BC),
-                title: "SOS countdown",
-                subtitle:
-                    "Auto-send SOS after ${AppSettings.sosCountdown.value} seconds",
-                onTap: () => _countdownDialog(context),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
               ),
-              _switchTile(
-                icon: Icons.share_location,
-                color: _accent,
-                title: "Live Location Sharing",
-                subtitle: "Share live location in the emergency chat",
-                value: AppSettings.liveLocationSharing.value,
-                onChanged: AppSettings.setLiveLocationSharing,
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, selected),
+                child: Text(enabling ? 'Enable' : 'Save'),
               ),
-              _switchTile(
-                icon: Icons.notifications_active,
-                color: const Color(0xff26C6DA),
-                title: "Incident Alerts",
-                subtitle:
-                    "Pop-up alerts for incidents near you, even when the app is closed",
-                value: AppSettings.incidentAlerts.value,
-                onChanged: AppSettings.setIncidentAlerts,
-              ),
-            ]),
-            _section("Emergency"),
-            _group([
-              _tile(
-                icon: Icons.contact_emergency,
-                color: const Color(0xffEF5350),
-                title: "Emergency contact",
-                subtitle: "Add or change your SOS contact",
-                onTap: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const SosScreen())),
-              ),
-            ]),
-            _section("General"),
-            _group([
-              _tile(
-                icon: Icons.science,
-                color: const Color(0xff7E57C2),
-                title: "AI Test Lab",
-                subtitle: "Test the AI with a live photo (nothing is reported)",
-                onTap: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const AiTestLabScreen())),
-              ),
-              _tile(
-                icon: Icons.privacy_tip,
-                color: const Color(0xff78909C),
-                title: "Privacy Policy",
-                onTap: () => _privacy(context),
-              ),
-              _tile(
-                icon: Icons.info_outline,
-                color: const Color(0xff78909C),
-                title: "About SafeCity",
-                subtitle: "Version 1.0.0",
-                onTap: () => showAboutDialog(
-                  context: context,
-                  applicationName: "SafeCity",
-                  applicationVersion: "1.0.0",
-                  applicationLegalese:
-                      "Community-driven safety incident reporting.\n"
-                      "FYP — COMSATS University Islamabad, Abbottabad Campus.",
-                ),
-              ),
-              _tile(
-                icon: Icons.logout,
-                color: Colors.redAccent,
-                title: "Logout",
-                onTap: () async {
-                  await FirebaseAuth.instance.signOut();
-                  if (!context.mounted) return;
-                  Navigator.pushAndRemoveUntil(
-                    context,
-                    MaterialPageRoute(builder: (_) => const LoginScreen()),
-                    (r) => false,
-                  );
-                },
-              ),
-            ]),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  // ---------------- dialogs ----------------
+  Future<void> _changeDetection(bool enabled) => _run(() async {
+    if (!enabled) {
+      await AppSettings.setAccidentDetection(false);
+      return;
+    }
+    final chosen = await _chooseSensitivity(enabling: true);
+    if (chosen == null || !mounted) return;
+    await AppSettings.setSensitivity(chosen);
+    await AppSettings.setAccidentDetection(true);
+  });
 
-  /// Same style as the PSCA app: Low / Medium / High slider.
-  static Future<bool?> _sensitivityDialog(BuildContext context) {
-    double value = AppSettings.sensitivity.value.toDouble();
-    return showDialog<bool>(
+  Future<void> _changeSensitivity() => _run(() async {
+    final chosen = await _chooseSensitivity(enabling: false);
+    if (chosen != null && mounted) {
+      await AppSettings.setSensitivity(chosen);
+    }
+  });
+
+  Future<void> _changeCountdown() => _run(() async {
+    final selected = await showDialog<int>(
       context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, setD) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-          title: const Text("Accident Detection",
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                  color: Color(0xff2E7D32), fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                "Uses your phone's motion sensor to detect sudden impacts. "
-                "If you don't respond, your emergency contact gets an SOS with "
-                "your live location.",
-                textAlign: TextAlign.center,
+      builder: (dialogContext) => Theme(
+        data: _theme,
+        child: SimpleDialog(
+          title: const Text('SOS countdown'),
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 0, 24, 12),
+              child: Text(
+                'Time to cancel a possible accident alert before the SOS workflow starts.',
               ),
-              const Divider(height: 28),
-              const Text("Sensitivity",
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              const SizedBox(height: 4),
-              const Text(
-                "Low (less reactive) · Medium (balanced) · High (more reactive)",
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.black54, fontSize: 12),
+            ),
+            for (final seconds in AppSettings.countdownOptions)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialogContext, seconds),
+                child: Row(
+                  children: [
+                    Icon(
+                      AppSettings.sosCountdown.value == seconds
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      color: _colors.primary,
+                    ),
+                    const SizedBox(width: 14),
+                    Text('$seconds seconds'),
+                  ],
+                ),
               ),
-              Slider(
-                value: value,
-                min: 0,
-                max: 2,
-                divisions: 2,
-                activeColor: const Color(0xff2E7D32),
-                label: AppSettings.sensitivityLabels[value.round()],
-                onChanged: (v) => setD(() => value = v),
-              ),
-              const Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [Text("Low"), Text("Medium"), Text("High")],
-              ),
-            ],
+          ],
+        ),
+      ),
+    );
+    if (selected != null && mounted) {
+      await AppSettings.setSosCountdown(selected);
+    }
+  });
+
+  Future<void> _preview() async {
+    // Deliberately does NOT call AccidentDetectionService.showCheck(test:true).
+    // The demonstration has no access to contacts, SMS or SOS navigation.
+    await showDialog<void>(
+      context: context,
+      builder: (_) => Theme(
+        data: _theme,
+        child: _AccidentPreview(seconds: AppSettings.sosCountdown.value),
+      ),
+    );
+  }
+
+  Future<void> _logout() => _run(() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Theme(
+        data: _theme,
+        child: AlertDialog(
+          title: const Text('Sign out?'),
+          content: const Text(
+            'You can sign in again to access your account. Device preferences are retained.',
           ),
-          actionsAlignment: MainAxisAlignment.spaceAround,
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: const Text("Cancel")),
-            TextButton(
-              onPressed: () async {
-                await AppSettings.setSensitivity(value.round());
-                if (c.mounted) Navigator.pop(c, true);
-              },
-              child: const Text("Confirm",
-                  style: TextStyle(color: Color(0xff2E7D32))),
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Sign out'),
             ),
           ],
         ),
       ),
     );
-  }
-
-  static Future<void> _countdownDialog(BuildContext context) async {
-    final v = await showDialog<int>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        title: const Text("SOS countdown"),
-        children: [
-          for (final s in const [5, 10, 15, 30])
-            RadioListTile<int>(
-              value: s,
-              groupValue: AppSettings.sosCountdown.value,
-              title: Text("$s seconds"),
-              onChanged: (x) => Navigator.pop(c, x),
-            ),
-        ],
-      ),
+    if (confirmed != true || !mounted) return;
+    await SosPushService.signOut();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (_) => false,
     );
-    if (v != null) await AppSettings.setSosCountdown(v);
-  }
+  });
 
-  static void _privacy(BuildContext context) {
+  void _info(String title, String body) {
     showDialog<void>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: const Text("Privacy Policy"),
-        content: const SingleChildScrollView(
-          child: Text(
-            "• Your location is used only to report incidents, calculate "
-            "safety scores and send SOS alerts.\n\n"
-            "• Live location is shared only with your emergency contact, and "
-            "only while an SOS chat is active.\n\n"
-            "• Reports are shown publicly without your name.\n\n"
-            "• Settings such as accident detection are stored on your phone.\n\n"
-            "• You can turn off location sharing and accident detection at "
-            "any time from Settings.",
-          ),
+      builder: (dialogContext) => Theme(
+        data: _theme,
+        child: AlertDialog(
+          title: Text(title),
+          content: SingleChildScrollView(child: Text(body)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Close'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c), child: const Text("OK")),
-        ],
       ),
     );
   }
 
-  // ---------------- widgets ----------------
+  void _open(Widget screen) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+  }
 
-  Widget _section(String t) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
-        child: Text(t.toUpperCase(),
-            style: const TextStyle(
-                color: Colors.white54,
-                fontSize: 12,
-                letterSpacing: 1.2,
-                fontWeight: FontWeight.bold)),
-      );
+  @override
+  Widget build(BuildContext context) {
+    final theme = _theme;
+    return Theme(
+      data: theme,
+      child: Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        appBar: AppBar(
+          backgroundColor: theme.scaffoldBackgroundColor,
+          foregroundColor: _colors.onSurface,
+          systemOverlayStyle: _dark
+              ? SystemUiOverlayStyle.light
+              : SystemUiOverlayStyle.dark,
+          title: Text(
+            'Settings',
+            style: TextStyle(
+              color: _colors.onSurface,
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          actions: [
+            IconButton(
+              tooltip: _dark ? 'Light mode' : 'Dark mode',
+              onPressed: () => AppAppearance.toggle(context),
+              icon: Icon(
+                _dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: AnimatedBuilder(
+            animation: _settings,
+            builder: (context, _) {
+              final detection = AppSettings.accidentDetection.value;
+              final alerts = AppSettings.incidentAlerts.value;
+              final sharing = AppSettings.liveLocationSharing.value;
+              final loadFailed = AppSettings.loadFailed.value;
+              final enabled = !_busy && !loadFailed;
+              return ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                children: [
+                  _header(detection, alerts, sharing, loadFailed),
+                  if (_busy)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12),
+                      child: LinearProgressIndicator(),
+                    ),
+                  if (loadFailed || _error != null) ...[
+                    const SizedBox(height: 12),
+                    _group([
+                      ListTile(
+                        leading: Icon(
+                          Icons.error_outline,
+                          color: _colors.error,
+                        ),
+                        title: Text(
+                          loadFailed
+                              ? 'Device preferences unavailable'
+                              : 'Change not completed',
+                        ),
+                        subtitle: Text(
+                          loadFailed
+                              ? 'Displayed values may be defaults. Reload before changing settings.'
+                              : _error!,
+                        ),
+                        trailing: loadFailed
+                            ? TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () => _run(AppSettings.load),
+                                child: const Text('Retry'),
+                              )
+                            : null,
+                      ),
+                    ]),
+                  ],
+                  _section('Appearance', 'Theme and readability'),
+                  const AppearanceSettings(),
+                  _section('Safety', 'Detection and emergency response'),
+                  _group([
+                    _switch(
+                      Icons.car_crash_outlined,
+                      AppColors.danger,
+                      'Accident detection',
+                      detection
+                          ? 'Enabled · ${AppSettings.sensitivityLabels[AppSettings.sensitivity.value]} sensitivity'
+                          : 'Detect sudden impacts while the app is active',
+                      detection,
+                      enabled ? _changeDetection : null,
+                    ),
+                    if (detection)
+                      _tile(
+                        Icons.tune,
+                        AppColors.warning,
+                        'Detection sensitivity',
+                        AppSettings.sensitivityLabels[AppSettings
+                            .sensitivity
+                            .value],
+                        enabled ? _changeSensitivity : null,
+                      ),
+                    _tile(
+                      Icons.play_circle_outline,
+                      AppColors.primary,
+                      'Test accident alert',
+                      'Safe countdown demo · no SOS sent',
+                      enabled ? _preview : null,
+                    ),
+                    _tile(
+                      Icons.timer_outlined,
+                      const Color(0xFF8B5CF6),
+                      'SOS countdown',
+                      '${AppSettings.sosCountdown.value} seconds before automatic SOS workflow',
+                      enabled ? _changeCountdown : null,
+                    ),
+                  ]),
+                  _section(
+                    'Location & alerts',
+                    'Control sharing and incident notifications',
+                  ),
+                  _group([
+                    _switch(
+                      Icons.share_location,
+                      AppColors.secondary,
+                      'Live location sharing',
+                      'Allow live location in an active emergency chat',
+                      sharing,
+                      enabled
+                          ? (v) => _run(
+                              () => AppSettings.setLiveLocationSharing(v),
+                            )
+                          : null,
+                    ),
+                    _switch(
+                      Icons.notifications_active_outlined,
+                      AppColors.primary,
+                      'Incident alerts',
+                      'Request nearby alerts · depends on Android permissions and service availability',
+                      alerts,
+                      enabled
+                          ? (v) => _run(() => AppSettings.setIncidentAlerts(v))
+                          : null,
+                    ),
+                  ]),
+                  _section('Emergency', 'Your trusted contact'),
+                  _group([
+                    _tile(
+                      Icons.contact_emergency_outlined,
+                      AppColors.danger,
+                      'Emergency contact',
+                      'Manage your SOS contact',
+                      _busy ? null : () => _open(const SosScreen()),
+                    ),
+                  ]),
+                  _section('Privacy', 'Control optional data collection'),
+                  _group([
+                    const AnalyticsConsentTile(),
+                    const CrashlyticsConsentTile(),
+                    const PerformanceConsentTile(),
+                  ]),
+                  ValueListenableBuilder<DemoAccessState>(
+                    valueListenable: RouteDemoAccess.state,
+                    builder: (context, access, _) {
+                      if (!access.authorized) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _section(
+                            'Authorized testing',
+                            'Local route simulation',
+                          ),
+                          _group([
+                            _switch(
+                              Icons.science_outlined,
+                              _colors.primary,
+                              'Demo Mode',
+                              access.enabled
+                                  ? 'ON · Local test incidents only. Switch off when done.'
+                                  : 'OFF · Enable the Route Test Lab for this session',
+                              access.enabled,
+                              access.checking && !access.enabled
+                                  ? null
+                                  : (value) async {
+                                      final ok =
+                                          await RouteDemoAccess.setEnabled(
+                                            value,
+                                          );
+                                      if (!context.mounted || ok) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Demo access could not be verified. Check your connection and sign in again.',
+                                          ),
+                                        ),
+                                      );
+                                    },
+                            ),
+                          ]),
+                        ],
+                      );
+                    },
+                  ),
+                  _section('General', 'Tools and app information'),
+                  _group([
+                    _tile(
+                      Icons.science_outlined,
+                      const Color(0xFF8B5CF6),
+                      'AI Test Lab',
+                      'Test photo verification without submitting a report',
+                      _busy ? null : () => _open(const AiTestLabScreen()),
+                    ),
+                    _tile(
+                      Icons.privacy_tip_outlined,
+                      AppColors.primary,
+                      'Privacy & data use',
+                      'Learn how SafeCity uses information',
+                      _busy
+                          ? null
+                          : () => _info(
+                              'Privacy & data use',
+                              'Location supports incident reports, area scores, nearby alerts and emergency features. Account information and reports are stored using Firebase; report images use the configured image storage service. Live location sharing can be controlled here. Device preferences are stored locally.\n\nThis summary describes app features, not a verified backend privacy policy. Access controls and data retention require a separate backend review.',
+                            ),
+                    ),
+                    _tile(
+                      Icons.info_outline,
+                      AppColors.primary,
+                      'About SafeCity',
+                      'Version 1.0.0 · FYP project',
+                      _busy
+                          ? null
+                          : () => _info(
+                              'About SafeCity',
+                              'SafeCity\nVersion 1.0.0\n\nCommunity-driven incident reporting and safety information.\nCOMSATS University Islamabad, Abbottabad Campus.\n\nSafety estimates and automated detection are advisory, not guarantees of safety or emergency response.',
+                            ),
+                    ),
+                  ]),
+                  const SizedBox(height: 20),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _logout,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _colors.error,
+                      side: BorderSide(color: _colors.error),
+                    ),
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Sign out'),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Appearance preferences are saved on this device and apply across SafeCity.',
+                    style: TextStyle(
+                      color: _colors.onSurfaceVariant,
+                      fontSize: 12,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
-  Widget _group(List<Widget> tiles) => Container(
+  // SafeCity Phase 2 polish
+  Widget _header(bool detection, bool alerts, bool sharing, bool failed) =>
+      Container(
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: _card,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white10),
+          color: _colors.surface,
+          border: Border.all(color: _colors.outlineVariant),
+          borderRadius: BorderRadius.circular(22),
         ),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (int i = 0; i < tiles.length; i++) ...[
-              tiles[i],
-              if (i < tiles.length - 1)
-                const Divider(height: 1, indent: 62, color: Colors.white10),
-            ],
+            Row(
+              children: [
+                Icon(Icons.shield_outlined, color: _colors.primary, size: 24),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Your safety controls',
+                    style: TextStyle(
+                      color: _colors.onSurface,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Personalize how SafeCity responds and keeps you informed.',
+              style: TextStyle(color: _colors.onSurfaceVariant, fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            if (failed)
+              Text(
+                'Preference status unavailable',
+                style: TextStyle(color: _colors.onSurface),
+              )
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _status('Detection', detection),
+                  _status('Alerts', alerts),
+                  _status('Sharing', sharing),
+                ],
+              ),
           ],
         ),
       );
-
-  Widget _leading(IconData icon, Color color) => Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.18),
-          borderRadius: BorderRadius.circular(12),
+  Widget _status(String label, bool value) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+    decoration: BoxDecoration(
+      color: _colors.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Text(
+      '$label ${value ? 'on' : 'off'}',
+      style: TextStyle(color: _colors.onSurface, fontSize: 12),
+    ),
+  );
+  Widget _section(String title, String subtitle) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            color: _colors.onSurface,
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+          ),
         ),
-        child: Icon(icon, color: color, size: 22),
-      );
-
-  Widget _tile({
-    required IconData icon,
-    required Color color,
-    required String title,
-    String? subtitle,
-    VoidCallback? onTap,
-  }) =>
-      ListTile(
-        leading: _leading(icon, color),
-        title: Text(title,
-            style: const TextStyle(
-                color: Colors.white, fontWeight: FontWeight.w600)),
-        subtitle: subtitle == null
-            ? null
-            : Text(subtitle,
-                style: const TextStyle(color: Colors.white60, fontSize: 12)),
-        trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-        onTap: onTap,
-      );
-
-  Widget _switchTile({
-    required IconData icon,
-    required Color color,
-    required String title,
-    required String subtitle,
-    required bool value,
-    required ValueChanged<bool> onChanged,
-  }) =>
-      ListTile(
-        leading: _leading(icon, color),
-        title: Text(title,
-            style: const TextStyle(
-                color: Colors.white, fontWeight: FontWeight.w600)),
-        subtitle: Text(subtitle,
-            style: const TextStyle(color: Colors.white60, fontSize: 12)),
-        trailing: Switch(
-          value: value,
-          activeColor: Colors.white,
-          activeTrackColor: _accent,
-          onChanged: onChanged,
+        Text(
+          subtitle,
+          style: TextStyle(color: _colors.onSurfaceVariant, fontSize: 12),
         ),
-        onTap: () => onChanged(!value),
-      );
+      ],
+    ),
+  );
+  Widget _group(List<Widget> children) => Card(
+    clipBehavior: Clip.antiAlias,
+    child: Column(
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          children[i],
+          if (i < children.length - 1) const Divider(indent: 68, endIndent: 12),
+        ],
+      ],
+    ),
+  );
+  Widget _leading(IconData icon, Color accent) => Container(
+    width: 42,
+    height: 42,
+    decoration: BoxDecoration(
+      color: accent.withValues(alpha: .13),
+      borderRadius: BorderRadius.circular(13),
+    ),
+    child: Icon(
+      icon,
+      color: _dark ? Color.lerp(accent, Colors.white, .3) : accent,
+      size: 22,
+    ),
+  );
+  Widget _tile(
+    IconData icon,
+    Color accent,
+    String title,
+    String subtitle,
+    VoidCallback? tap,
+  ) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+    enabled: tap != null,
+    leading: _leading(icon, accent),
+    title: Text(
+      title,
+      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+    ),
+    subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
+    trailing: Icon(Icons.chevron_right, color: _colors.onSurfaceVariant),
+    onTap: tap,
+  );
+  Widget _switch(
+    IconData icon,
+    Color accent,
+    String title,
+    String subtitle,
+    bool value,
+    ValueChanged<bool>? change,
+  ) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+    enabled: change != null,
+    leading: _leading(icon, accent),
+    title: Text(
+      title,
+      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+    ),
+    subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
+    trailing: Switch(value: value, onChanged: change),
+    onTap: change == null ? null : () => change(!value),
+  );
+}
+
+/// Standalone UI demonstration; no real emergency actions are available.
+class _AccidentPreview extends StatefulWidget {
+  const _AccidentPreview({required this.seconds});
+  final int seconds;
+  @override
+  State<_AccidentPreview> createState() => _AccidentPreviewState();
+}
+
+class _AccidentPreviewState extends State<_AccidentPreview> {
+  late int _left = widget.seconds;
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    AnalyticsService.log(AnalyticsEvent.settingsOpened);
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() => _left--);
+      if (_left <= 0) timer.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('Accident alert demo'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Simulation only. No message or location will be sent.'),
+          const SizedBox(height: 20),
+          SizedBox(
+            width: 84,
+            height: 84,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox.expand(
+                  child: CircularProgressIndicator(
+                    value: _left / widget.seconds,
+                    strokeWidth: 7,
+                    color: color.error,
+                  ),
+                ),
+                Text(
+                  '$_left',
+                  style: const TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            _left == 0
+                ? 'Demo completed. In a real alert the SOS workflow would start.'
+                : 'This is how much time you would have to cancel.',
+          ),
+        ],
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(_left == 0 ? 'Done' : 'Cancel demo'),
+        ),
+      ],
+    );
+  }
 }

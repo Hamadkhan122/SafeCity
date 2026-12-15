@@ -39,7 +39,7 @@
 //
 // SAME INCIDENT rule (used everywhere): same category AND <= 200 m apart
 // AND <= 3 hours apart. A matching report by another user = nearby report.
-// The same user reporting the same incident again = Duplicate (REJECT).
+// A matching verified report by the same user = Duplicate (REJECT).
 // Spam: the user already has 5 reports in the last 60 minutes (REJECT).
 //
 // AI confidence (photo model %) and the verification score (points /100)
@@ -141,21 +141,26 @@ class AiveCheck {
   final int? points; // points earned (null = rule only, no points)
   final int? maxPoints;
 
-  const AiveCheck(this.name, this.passed, this.detail,
-      {this.hard = true, this.points, this.maxPoints});
+  const AiveCheck(
+    this.name,
+    this.passed,
+    this.detail, {
+    this.hard = true,
+    this.points,
+    this.maxPoints,
+  });
 
   /// "Photo (36/40)" or just "Duplicate".
-  String get title =>
-      maxPoints == null ? name : "$name ($points/$maxPoints)";
+  String get title => maxPoints == null ? name : "$name ($points/$maxPoints)";
 
   Map<String, dynamic> toMap() => {
-        "name": name,
-        "passed": passed,
-        "detail": detail,
-        "hard": hard,
-        if (maxPoints != null) "points": points,
-        if (maxPoints != null) "maxPoints": maxPoints,
-      };
+    "name": name,
+    "passed": passed,
+    "detail": detail,
+    "hard": hard,
+    if (maxPoints != null) "points": points,
+    if (maxPoints != null) "maxPoints": maxPoints,
+  };
 }
 
 /// Result of the photo check alone. Used both by the live photo check on
@@ -210,24 +215,24 @@ class AiveResult {
     this.checks = const [],
   });
 
-  bool get isPublic => status != AiveStatus.suspicious;
+  bool get isPublic => isVerified;
   bool get isVerified => status == AiveStatus.verified;
 
   /// Names of the checks that failed, e.g. "Photo, Description".
   List<AiveCheck> get failedChecks => checks.where((c) => !c.passed).toList();
 
   Map<String, dynamic> toMap() => {
-        "version": 5,
-        "screenScore": _r(screenScore),
-        "imageLabel": imageLabel,
-        "imageScore": _r(imageScore),
-        "descriptionScore": _r(descriptionScore),
-        "gpsScore": _r(gpsScore),
-        "timeScore": _r(timeScore),
-        "nearbyScore": _r(nearbyScore),
-        "flags": flags,
-        "checks": checks.map((c) => c.toMap()).toList(),
-      };
+    "version": 6,
+    "screenScore": _r(screenScore),
+    "imageLabel": imageLabel,
+    "imageScore": _r(imageScore),
+    "descriptionScore": _r(descriptionScore),
+    "gpsScore": _r(gpsScore),
+    "timeScore": _r(timeScore),
+    "nearbyScore": _r(nearbyScore),
+    "flags": flags,
+    "checks": checks.map((c) => c.toMap()).toList(),
+  };
 
   static double _r(double v) => (v * 100).round() / 100;
 }
@@ -271,6 +276,7 @@ class AiveService {
     return (pose >= fightPassMin && pair >= fightPairMin) ||
         (grab && pair >= fightGrabPairMin);
   }
+
   static const double personPassMin = 0.50; // Harassment: people visible
   // Photo of a screen: rejected from 0.50, strike from 0.60. The screen score
   // is evidence based (TfliteImageClassifier): picture model >= 0.90, or a
@@ -284,7 +290,14 @@ class AiveService {
 
   /// Photo check: turns raw model output into pass / fail + image score.
   static PhotoVerdict photoVerdict(String category, ImageAnalysis? a) {
-    if (a == null || a.categoryScore == null) {
+    if (a == null ||
+        a.categoryScore == null ||
+        !a.categoryScore!.isFinite ||
+        !(a.rawProbability ?? a.categoryScore!).isFinite ||
+        !a.screenProbability.isFinite ||
+        !a.personProbability.isFinite ||
+        !a.topProbability.isFinite ||
+        a.probabilities.values.any((p) => !p.isFinite)) {
       return const PhotoVerdict(
         passed: false,
         score: 0,
@@ -300,11 +313,10 @@ class AiveService {
         passed: false,
         score: 0,
         flags: [
-          a.screenEvidence.isNotEmpty && a.screenEvidence != "screen pixel pattern"
-              ? "Photo shows a ${a.screenEvidence} with a picture on it - take a live photo of the scene"
-              : screen >= screenStrikeMin
+          (screen >= screenStrikeMin
                   ? "Photo appears to be taken of a screen, not a live scene"
-                  : "Photo may show a phone / laptop screen - take a live photo of the scene"
+                  : "Photo may show a phone / laptop screen - take a live photo of the scene") +
+              (a.screenEvidence.isNotEmpty ? " (${a.screenEvidence})" : ""),
         ],
         screenScore: screen,
         label: "screen",
@@ -314,7 +326,8 @@ class AiveService {
 
     // 2. Photo clearly shows a DIFFERENT incident type.
     final looksLike = _labelToCategory[a.topLabel];
-    final otherIncident = looksLike != null &&
+    final otherIncident =
+        looksLike != null &&
         looksLike != category &&
         a.topProbability >= otherIncidentMin &&
         !(category == "Harassment" && looksLike == "Fight");
@@ -347,7 +360,7 @@ class AiveService {
             : [
                 hasPeople
                     ? "No fighting visible in the photo"
-                    : "No people visible in the photo"
+                    : "No people visible in the photo",
               ],
         screenScore: screen,
         label: a.topLabel,
@@ -373,10 +386,94 @@ class AiveService {
     return PhotoVerdict(
       passed: shows,
       score: raw,
-      flags:
-          shows ? const [] : ["No ${category.toLowerCase()} visible in the photo"],
+      flags: shows
+          ? const []
+          : ["No ${category.toLowerCase()} visible in the photo"],
       screenScore: screen,
       label: a.topLabel,
+    );
+  }
+
+  static bool validCoordinates(double lat, double lng) =>
+      lat.isFinite && lng.isFinite && lat.abs() <= 90 && lng.abs() <= 180;
+
+  /// Keep the documented freshness bands. Missing/future time earns zero.
+  static int freshnessPoints(
+    DateTime now,
+    DateTime? at,
+    int fresh,
+    int recent,
+  ) {
+    if (at == null) return 0;
+    final seconds = now.difference(at).inSeconds;
+    if (seconds < -30) return 0;
+    if (seconds <= fresh * 60) return 5;
+    if (seconds <= recent * 60) return 3;
+    return 1;
+  }
+
+  /// Same-incident matching is a proximity heuristic, not proof of identity.
+  /// Only verified prior reports count as duplicates or corroboration.
+  /// All saved own attempts count towards the rate limit.
+  static ({
+    String? duplicateOf,
+    int userLastHour,
+    int corroborating,
+    int nearbyPoints,
+  })
+  evaluateHistory({
+    required Iterable<Map<String, dynamic>> reports,
+    required DateTime now,
+    required String userId,
+    required String category,
+    required double latitude,
+    required double longitude,
+  }) {
+    String? duplicateOf;
+    var ownCount = 0;
+    final otherUsers = <String>{};
+    for (final d in reports) {
+      if (d["isTest"] == true) continue;
+      final ts = d["createdAt"];
+      final owner = d["userId"];
+      if (ts is! Timestamp || owner is! String || owner.isEmpty) continue;
+      final age = now.difference(ts.toDate());
+      if (age.isNegative || age > sameIncidentWindow) continue;
+      final own = owner == userId;
+      if (own && age <= const Duration(hours: 1)) ownCount++;
+      if (d["status"] != AiveStatus.verified || d["category"] != category) {
+        continue;
+      }
+      final lat = d["latitude"], lng = d["longitude"];
+      if (lat is! num ||
+          lng is! num ||
+          !validCoordinates(latitude, longitude) ||
+          !validCoordinates(lat.toDouble(), lng.toDouble())) {
+        continue;
+      }
+      final distance = SafetyScoreService.distanceMeters(
+        latitude,
+        longitude,
+        lat.toDouble(),
+        lng.toDouble(),
+      );
+      if (!distance.isFinite || distance > sameIncidentMeters) continue;
+      if (own) {
+        duplicateOf ??= (d["reportId"] ?? "(earlier report)").toString();
+      } else {
+        otherUsers.add(owner);
+      }
+    }
+    final count = otherUsers.length;
+    return (
+      duplicateOf: duplicateOf,
+      userLastHour: ownCount,
+      corroborating: count,
+      nearbyPoints: count >= 2
+          ? 10
+          : count == 1
+          ? 8
+          : 5,
     );
   }
 
@@ -395,8 +492,12 @@ class AiveService {
     String description = "",
     File? image,
     DateTime? imageCapturedAt,
-    ImageAnalysis? imageAnalysis, // pass the live photo check to skip re-running
+    ImageAnalysis?
+    imageAnalysis, // pass the live photo check to skip re-running
   }) async {
+    if (userId == null || userId.isEmpty) {
+      throw StateError("Sign in before verification");
+    }
     final now = DateTime.now();
     final checks = <AiveCheck>[];
     final notes = <String>[]; // extra info (not a failed check)
@@ -417,173 +518,203 @@ class AiveService {
           a = null;
         }
       }
+      if (a == null ||
+          a.categoryScore == null ||
+          !a.categoryScore!.isFinite ||
+          !(a.rawProbability ?? a.categoryScore!).isFinite ||
+          !a.screenProbability.isFinite ||
+          !a.personProbability.isFinite ||
+          !a.topProbability.isFinite ||
+          a.probabilities.values.any((p) => !p.isFinite)) {
+        throw StateError("Image analysis unavailable; retry verification");
+      }
       final v = photoVerdict(category, a);
       imageScore = v.score;
       screenScore = v.screenScore;
       imageLabel = v.label;
-      checks.add(AiveCheck(
-        "Live photo",
-        !v.isScreen,
-        v.isScreen
-            ? v.message
-            : "Live camera photo (not a photo of a screen)",
-      ));
+      checks.add(
+        AiveCheck(
+          "Live photo",
+          !v.isScreen,
+          v.isScreen
+              ? v.message
+              : "No screen recapture detected by available checks",
+        ),
+      );
       photoPoints = v.isScreen ? 0 : (imageScore * 40).round();
       if (!v.isScreen) {
-        checks.add(AiveCheck(
-          "Photo",
-          v.passed,
-          points: photoPoints,
-          maxPoints: 40,
-          "AI confidence ${(imageScore * 100).round()}% · "
-          "${v.passed ? "photo shows ${category == "Harassment" ? "people (harassment)" : category.toLowerCase()}" : v.message}",
-        ));
+        final photoEvidence = category == "Harassment"
+            ? "people/violence cues (not proof of harassment)"
+            : category.toLowerCase();
+        final detail = v.passed
+            ? "Photo evidence matches $photoEvidence"
+            : v.message;
+        checks.add(
+          AiveCheck(
+            "Photo",
+            v.passed,
+            points: photoPoints,
+            maxPoints: 40,
+            "Effective photo score ${(imageScore * 100).round()}% · $detail",
+          ),
+        );
       }
     }
 
     // ---------------- 2. Description ----------------
     final desc = DescriptionMatcher.check(category, description);
-    final descPoints =
-        desc.kind == "match" ? 15 : (desc.kind == "related" ? 11 : 0);
+    final descPoints = desc.kind == "match"
+        ? 15
+        : (desc.kind == "related" ? 11 : 0);
     final descriptionScore = descPoints / 15;
-    checks.add(AiveCheck(
-      "Description",
-      desc.passed,
-      points: descPoints,
-      maxPoints: 15,
-      desc.passed
-          ? (desc.kind == "match"
-              ? "Description matches $category"
-              : "Description is close to $category")
-          : (desc.flag ?? "Description does not match $category"),
-    ));
+    checks.add(
+      AiveCheck(
+        "Description",
+        desc.passed,
+        points: descPoints,
+        maxPoints: 15,
+        desc.passed
+            ? (desc.kind == "match"
+                  ? "Description matches $category"
+                  : "Description is close to $category")
+            : (desc.flag ?? "Description does not match $category"),
+      ),
+    );
 
     // ---------------- 3. GPS ----------------
     double gpsScore;
     int gpsPoints = 0;
     if (position.isMocked) {
       gpsScore = 0;
-      checks.add(const AiveCheck("Location (GPS)", false, "Fake (mock) GPS location detected",
-          points: 0, maxPoints: 25));
+      checks.add(
+        const AiveCheck(
+          "Location (GPS)",
+          false,
+          "Fake (mock) GPS location detected",
+          points: 0,
+          maxPoints: 25,
+        ),
+      );
+    } else if (!validCoordinates(position.latitude, position.longitude) ||
+        !position.accuracy.isFinite ||
+        position.accuracy < 0) {
+      gpsScore = 0;
+      checks.add(
+        const AiveCheck(
+          "Location (GPS)",
+          false,
+          "GPS coordinates or accuracy are invalid; retry location",
+          points: 0,
+          maxPoints: 25,
+        ),
+      );
     } else {
       final acc = position.accuracy;
-      gpsPoints = acc <= 20 ? 25 : acc <= 50 ? 20 : acc <= 100 ? 13 : 5;
+      gpsPoints = acc <= 20
+          ? 25
+          : acc <= 50
+          ? 20
+          : acc <= 100
+          ? 13
+          : 5;
       gpsScore = gpsPoints / 25;
-      checks.add(AiveCheck(
-        "Location (GPS)",
-        true,
-        acc <= 100
-            ? "Real GPS location (±${acc.toStringAsFixed(0)} m)"
-            : "Real GPS but low accuracy (±${acc.toStringAsFixed(0)} m) - lower score",
-        hard: false,
-        points: gpsPoints,
-        maxPoints: 25,
-      ));
+      checks.add(
+        AiveCheck(
+          "Location (GPS)",
+          true,
+          acc <= 100
+              ? "Real GPS location (±${acc.toStringAsFixed(0)} m)"
+              : "Real GPS but low accuracy (±${acc.toStringAsFixed(0)} m) - lower score",
+          hard: false,
+          points: gpsPoints,
+          maxPoints: 25,
+        ),
+      );
     }
 
     // ---------------- 4. Time ----------------
     final fixAgeMin = now.difference(position.timestamp).inSeconds / 60;
-    final fixPoints = fixAgeMin <= 2 ? 5 : (fixAgeMin <= 10 ? 3 : 1);
-    int photoAgePoints = 0;
-    double photoAgeMin = 0;
-    if (image != null && imageCapturedAt != null) {
-      photoAgeMin = now.difference(imageCapturedAt).inSeconds / 60;
-      photoAgePoints = photoAgeMin <= 5 ? 5 : (photoAgeMin <= 15 ? 3 : 1);
-    }
+    final fixPoints = freshnessPoints(now, position.timestamp, 2, 10);
+    final photoAgePoints = image == null
+        ? 0
+        : freshnessPoints(now, imageCapturedAt, 5, 15);
     final timePoints = fixPoints + photoAgePoints;
     final timeScore = timePoints / 10;
-    checks.add(AiveCheck(
-      "Time",
-      true,
-      "Photo taken ${photoAgeMin.round()} min before submitting ($photoAgePoints/5) · "
-      "location ${fixAgeMin.round()} min old ($fixPoints/5)",
-      hard: false,
-      points: timePoints,
-      maxPoints: 10,
-    ));
+    final photoAge = imageCapturedAt == null
+        ? "timestamp unavailable"
+        : now.difference(imageCapturedAt).inSeconds < -30
+        ? "future timestamp"
+        : "${math.max(0, now.difference(imageCapturedAt).inMinutes)} min old";
+    final fixAge = fixAgeMin < -0.5
+        ? "future timestamp"
+        : "${math.max(0, fixAgeMin.round())} min old";
+    checks.add(
+      AiveCheck(
+        "Time",
+        true,
+        "Photo: $photoAge ($photoAgePoints/5) · GPS: $fixAge ($fixPoints/5)",
+        hard: false,
+        points: timePoints,
+        maxPoints: 10,
+      ),
+    );
 
     // ---------------- 5. Duplicate / spam / nearby ----------------
-    double nearbyScore = 0.5; // first report in the area (5 / 10 points)
-    String? duplicateOf;
-    int userLastHour = 0;
-    int corroborating = 0;
-    try {
-      final since = Timestamp.fromDate(now.subtract(const Duration(hours: 3)));
-      // Single-field range query -> no composite index needed.
-      final snap = await firestore
-          .collection("reports")
-          .where("createdAt", isGreaterThanOrEqualTo: since)
-          .get()
-          .timeout(const Duration(seconds: 10));
-
-      for (final doc in snap.docs) {
-        final d = doc.data();
-        if (d["latitude"] == null || d["longitude"] == null) continue;
-        if (d["isTest"] == true) continue; // Route Test incidents
-
-        final dist = SafetyScoreService.distanceMeters(
-          position.latitude,
-          position.longitude,
-          (d["latitude"] as num).toDouble(),
-          (d["longitude"] as num).toDouble(),
-        );
-        final ts = d["createdAt"];
-        final created = ts is Timestamp ? ts.toDate() : now;
-        final ageMin = now.difference(created).inMinutes;
-        final sameUser = userId != null && d["userId"] == userId;
-        final sameCategory = d["category"] == category;
-
-        if (sameUser) {
-          if (ageMin <= 60) userLastHour++;
-          if (sameCategory &&
-              dist <= sameIncidentMeters &&
-              ageMin <= sameIncidentWindow.inMinutes) {
-            duplicateOf ??= (d["reportId"] ?? "").toString();
-          }
-        } else if (sameCategory &&
-            dist <= sameIncidentMeters &&
-            ageMin <= sameIncidentWindow.inMinutes &&
-            d["status"] != AiveStatus.suspicious) {
-          corroborating++;
-        }
-      }
-      if (corroborating >= 2) {
-        nearbyScore = 1.0;
-      } else if (corroborating == 1) {
-        nearbyScore = 0.8;
-      }
-    } catch (_) {
-      // Offline / query failure -> keep neutral score (REL-4).
-    }
-    checks.add(AiveCheck(
-      "Nearby reports",
-      true,
-      corroborating > 0
-          ? "Matched $corroborating nearby report(s) of the same incident"
-          : "First report of this incident in the area",
-      hard: false,
-      points: corroborating >= 2 ? 10 : (corroborating == 1 ? 8 : 5),
-      maxPoints: 10,
-    ));
-    checks.add(AiveCheck(
-      "Duplicate",
-      duplicateOf == null,
-      duplicateOf == null
-          ? "Not a duplicate"
-          : "Duplicate of your earlier report $duplicateOf "
-              "(same category, within 200 m and 3 hours)",
-    ));
-    checks.add(AiveCheck(
-      "Spam",
-      userLastHour < 5,
-      userLastHour < 5
-          ? "Normal reporting rate"
-          : "Too many reports from this account in the last hour ($userLastHour)",
-    ));
+    // Mandatory history checks must use a successful server read.
+    // On a network or permissions error, the caller retains the draft and retries.
+    final since = Timestamp.fromDate(now.subtract(sameIncidentWindow));
+    final snap = await firestore
+        .collection("reports")
+        .where("createdAt", isGreaterThanOrEqualTo: since)
+        .get(const GetOptions(source: Source.server))
+        .timeout(const Duration(seconds: 10));
+    final history = evaluateHistory(
+      reports: snap.docs.map((doc) => doc.data()),
+      now: now,
+      userId: userId,
+      category: category,
+      latitude: position.latitude,
+      longitude: position.longitude,
+    );
+    final duplicateOf = history.duplicateOf;
+    final userLastHour = history.userLastHour;
+    final corroborating = history.corroborating;
+    final nearbyScore = history.nearbyPoints / 10;
+    checks.add(
+      AiveCheck(
+        "Nearby reports",
+        true,
+        corroborating > 0
+            ? "Matched $corroborating distinct nearby reporter(s)"
+            : "No matching verified reports from other users",
+        hard: false,
+        points: corroborating >= 2 ? 10 : (corroborating == 1 ? 8 : 5),
+        maxPoints: 10,
+      ),
+    );
+    checks.add(
+      AiveCheck(
+        "Duplicate",
+        duplicateOf == null,
+        duplicateOf == null
+            ? "Not a duplicate"
+            : "Duplicate of your earlier report $duplicateOf "
+                  "(same category, within 200 m and 3 hours)",
+      ),
+    );
+    checks.add(
+      AiveCheck(
+        "Spam",
+        userLastHour < 5,
+        userLastHour < 5
+            ? "Normal reporting rate"
+            : "Too many reports from this account in the last hour ($userLastHour)",
+      ),
+    );
 
     // ---------------- Combine ----------------
     // Verification score = sum of the check points (out of 100).
-    final nearbyPoints = corroborating >= 2 ? 10 : (corroborating == 1 ? 8 : 5);
+    final nearbyPoints = history.nearbyPoints;
     final totalPoints =
         photoPoints + gpsPoints + descPoints + timePoints + nearbyPoints;
     final confidence = (totalPoints / 100).clamp(0.0, 1.0).toDouble();
@@ -592,37 +723,45 @@ class AiveService {
     // ---------------- Reporter reputation ----------------
     double threshold = verifiedThreshold;
     if (!hardFail && confidence >= verifiedThreshold) {
-      int strikes = 0;
-      try {
-        strikes =
-            (await ReportStrikeService(firestore: firestore).standing(userId))
-                .count;
-      } catch (_) {
-        strikes = 0; // offline -> no penalty
-      }
+      final strikes = (await ReportStrikeService(
+        firestore: firestore,
+      ).standing(userId)).count;
       if (strikes >= falseReportsToFlag) {
         threshold = flaggedReporterThreshold;
-        notes.add("You have $strikes false-report warnings - "
-            "${(threshold * 100).round()} points are required");
+        notes.add(
+          "You have $strikes false-report warnings - "
+          "${(threshold * 100).round()} points are required",
+        );
       }
     }
 
     final verified = !hardFail && confidence >= threshold;
     if (!hardFail && !verified) {
-      checks.add(AiveCheck(
-        "Overall score",
-        false,
-        "Verification score $totalPoints/100 is below the required "
-            "${(threshold * 100).round()}",
-      ));
+      checks.add(
+        AiveCheck(
+          "Overall score",
+          false,
+          "Verification score $totalPoints/100 is below the required "
+              "${(threshold * 100).round()}",
+        ),
+      );
     }
 
     // Show checks in points order: photo > location > description > ...
     const order = [
-      "Live photo", "Photo", "Location (GPS)", "Description", "Time",
-      "Nearby reports", "Duplicate", "Spam", "Overall score",
+      "Live photo",
+      "Photo",
+      "Location (GPS)",
+      "Description",
+      "Time",
+      "Nearby reports",
+      "Duplicate",
+      "Spam",
+      "Overall score",
     ];
-    checks.sort((a, b) => order.indexOf(a.name).compareTo(order.indexOf(b.name)));
+    checks.sort(
+      (a, b) => order.indexOf(a.name).compareTo(order.indexOf(b.name)),
+    );
 
     // Flags: failed checks first (these are the reasons), then notes.
     final flags = <String>[

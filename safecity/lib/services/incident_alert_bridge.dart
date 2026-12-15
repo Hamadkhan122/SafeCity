@@ -1,32 +1,41 @@
-// SafeCity - Incident alerts when the app is closed (Dart side)
-// ==============================================================
-// Turns the native IncidentAlertService (IncidentAlertService.kt) on/off
-// following Settings -> Incident Alerts. The service listens to new
-// incident notifications in Firestore and pops up a notification on the
-// phone screen (like a WhatsApp message) for incidents within 10 km,
-// even when SafeCity is closed. Free: no server or FCM needed.
-
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'settings_service.dart';
 
+/// Keeps the existing Android Firestore alert service; no FCM is added.
 class IncidentAlertBridge {
   IncidentAlertBridge._();
-
-  static const _channel = MethodChannel("safecity/alerts");
+  static const _channel = MethodChannel('safecity/alerts');
+  static bool _initialized = false;
+  static bool? _lastEnabled;
+  static Future<void> _pending = Future<void>.value();
 
   static void init() {
+    if (_initialized ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    _initialized = true;
     AppSettings.incidentAlerts.addListener(_sync);
+    FirebaseAuth.instance.authStateChanges().listen((_) => _sync());
     _sync();
   }
 
-  static Future<void> _sync() async {
-    try {
-      await _channel
-          .invokeMethod(AppSettings.incidentAlerts.value ? "start" : "stop");
-    } catch (e) {
-      debugPrint("Incident alert service error: $e");
-    }
+  static void _sync() {
+    _pending = _pending.then((_) async {
+      try {
+        final enabled =
+            AppSettings.incidentAlerts.value &&
+            FirebaseAuth.instance.currentUser != null;
+        if (_lastEnabled == enabled) return;
+        await _channel.invokeMethod<void>(enabled ? 'start' : 'stop');
+        _lastEnabled = enabled;
+      } catch (e) {
+        debugPrint('Incident alert service unavailable: ${e.runtimeType}');
+      }
+    });
   }
 }
