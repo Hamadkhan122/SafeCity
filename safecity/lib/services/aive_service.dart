@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 // SafeCity - AI Incident Verification Engine (AIVE)
 // =====================================================
 // SRS 1.2 / SDD evaluation history: every report is evaluated automatically
@@ -483,7 +484,7 @@ class AiveService {
   AiveService({
     FirebaseFirestore? firestore,
     this.classifier = const NoImageClassifier(),
-  }) : firestore = firestore ?? FirebaseFirestore.instance;
+  }) : firestore = firestore ?? FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
 
   Future<AiveResult> verify({
     required String category,
@@ -664,7 +665,7 @@ class AiveService {
     // On a network or permissions error, the caller retains the draft and retries.
     final since = Timestamp.fromDate(now.subtract(sameIncidentWindow));
     final snap = await firestore
-        .collection("reports")
+        .collection(EvaluationFirebase.collectionPath('reports'))
         .where("createdAt", isGreaterThanOrEqualTo: since)
         .get(const GetOptions(source: Source.server))
         .timeout(const Duration(seconds: 10));

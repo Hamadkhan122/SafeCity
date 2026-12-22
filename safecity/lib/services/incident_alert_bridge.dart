@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -13,14 +14,14 @@ class IncidentAlertBridge {
   static Future<void> _pending = Future<void>.value();
 
   static void init() {
-    if (_initialized ||
+    if (EvaluationFirebase.enabled || _initialized ||
         kIsWeb ||
         defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
     _initialized = true;
     AppSettings.incidentAlerts.addListener(_sync);
-    FirebaseAuth.instance.authStateChanges().listen((_) => _sync());
+    FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges().listen((_) => _sync());
     _sync();
   }
 
@@ -29,7 +30,7 @@ class IncidentAlertBridge {
       try {
         final enabled =
             AppSettings.incidentAlerts.value &&
-            FirebaseAuth.instance.currentUser != null;
+            FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser != null;
         if (_lastEnabled == enabled) return;
         await _channel.invokeMethod<void>(enabled ? 'start' : 'stop');
         _lastEnabled = enabled;

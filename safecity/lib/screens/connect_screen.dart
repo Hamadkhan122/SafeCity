@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -15,10 +17,10 @@ class ConnectScreen extends StatelessWidget {
   const ConnectScreen({super.key});
   @override
   Widget build(BuildContext context) => StreamBuilder<User?>(
-    stream: FirebaseAuth.instance.authStateChanges(),
-    initialData: FirebaseAuth.instance.currentUser,
+    stream: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges(),
+    initialData: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser,
     builder: (context, snap) => snap.data == null
-        ? const Scaffold(body: Center(child: Text('Sign in to use Connect.')))
+        ? const Scaffold(backgroundColor: Colors.transparent, body: Center(child: Text('Sign in to use Connect.')))
         : _ConnectHome(
             key: ValueKey(snap.data!.uid),
             service: ConnectService(snap.data!.uid),
@@ -113,6 +115,7 @@ class _ConnectHomeState extends State<_ConnectHome> {
   Widget build(BuildContext context) => DefaultTabController(
     length: 2,
     child: Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: const Text('SafeCity Connect'),
         actions: [
@@ -136,7 +139,8 @@ class _ConnectHomeState extends State<_ConnectHome> {
           ],
         ),
       ),
-      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      body: PakistanMapBackdrop(
+        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
         stream: _identity,
         builder: (context, identity) {
           if (identity.hasError) {
@@ -171,7 +175,7 @@ class _ConnectHomeState extends State<_ConnectHome> {
                       onPressed: busy
                           ? null
                           : () => run(() async {
-                              final u = FirebaseAuth.instance.currentUser;
+                              final u = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser;
                               s.check();
                               if (u == null) return;
                               await u.sendEmailVerification();
@@ -363,6 +367,7 @@ class _ConnectHomeState extends State<_ConnectHome> {
             },
           );
         },
+        ),
       ),
     ),
   );
@@ -373,6 +378,7 @@ class _MyCode extends StatelessWidget {
   final ConnectService service;
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
     appBar: AppBar(title: const Text('My SafeCity ID')),
     body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: service.directory.doc(service.uid).snapshots(),
@@ -610,6 +616,7 @@ class _ContactEditorState extends State<_ContactEditor> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
     appBar: AppBar(title: const Text('Trusted contact')),
     body: ListView(
       padding: const EdgeInsets.all(20),
@@ -681,6 +688,7 @@ class _ScanCodeState extends State<_ScanCode> {
   bool found = false;
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
     appBar: AppBar(title: const Text('Scan SafeCity QR')),
     body: MobileScanner(
       onDetect: (capture) {
@@ -780,6 +788,7 @@ class _ConversationState extends State<_Conversation> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
     appBar: AppBar(
       title: Text(widget.name),
       actions: [
@@ -798,8 +807,8 @@ class _ConversationState extends State<_Conversation> {
       ],
     ),
     body: StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      initialData: FirebaseAuth.instance.currentUser,
+      stream: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges(),
+      initialData: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser,
       builder: (context, auth) {
         if (auth.data?.uid != widget.service.uid) {
           return const Center(child: Text('Account changed. Close this chat.'));
@@ -1056,6 +1065,7 @@ class _BroadcastState extends State<_Broadcast> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
     appBar: AppBar(
       title: const Text('Message contacts'),
       actions: [
@@ -1118,12 +1128,13 @@ class ConnectEmergencyScreen extends StatelessWidget {
   const ConnectEmergencyScreen({super.key});
   @override
   Widget build(BuildContext context) => StreamBuilder<User?>(
-    stream: FirebaseAuth.instance.authStateChanges(),
-    initialData: FirebaseAuth.instance.currentUser,
+    stream: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges(),
+    initialData: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser,
     builder: (context, snap) {
       final user = snap.data;
       if (user == null) {
         return Scaffold(
+          backgroundColor: Colors.transparent,
           appBar: AppBar(title: const Text('Emergency message')),
           body: const Center(child: Text('Sign in first.')),
         );
@@ -1150,6 +1161,7 @@ class _ConnectEmergencyContactsState extends State<_ConnectEmergencyContacts> {
       .snapshots();
   late final contacts = widget.service.contacts.limit(51).snapshots();
   Widget unavailable(String text) => Scaffold(
+    backgroundColor: Colors.transparent,
     appBar: AppBar(title: const Text('Emergency message')),
     body: Center(
       child: Padding(
@@ -1183,7 +1195,7 @@ class _ConnectEmergencyContactsState extends State<_ConnectEmergencyContacts> {
         return unavailable('Connect unavailable.');
       }
       if (!snap.hasData) {
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const Scaffold(backgroundColor: Colors.transparent, body: Center(child: CircularProgressIndicator()));
       }
       if (snap.data?.data()?['enabled'] != true) {
         return unavailable('Enable Connect and save trusted contacts first.');
@@ -1196,6 +1208,7 @@ class _ConnectEmergencyContactsState extends State<_ConnectEmergencyContacts> {
           }
           if (!saved.hasData) {
             return const Scaffold(
+              backgroundColor: Colors.transparent,
               body: Center(child: CircularProgressIndicator()),
             );
           }

@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -24,6 +25,7 @@ class SmsService {
 
   /// Native acknowledgement is not a delivery receipt.
   static Future<bool> send(String number, String text) async {
+    if (EvaluationFirebase.enabled) return false;
     if (number.trim().isEmpty || text.trim().isEmpty) return false;
     try {
       return await _channel.invokeMethod<bool>('sendSms', {
@@ -49,7 +51,7 @@ class SmsService {
       generation == _generation &&
       SosPolicy.sharingAllowed &&
       _owner != null &&
-      FirebaseAuth.instance.currentUser?.uid == _owner &&
+      FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == _owner &&
       _trackingChatId != null;
 
   static void startLocationUpdates({
@@ -57,7 +59,7 @@ class SmsService {
     required String phone,
     required String name,
   }) {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (!SosPolicy.sharingAllowed || uid == null || phone.trim().isEmpty) {
       return;
     }
@@ -76,11 +78,11 @@ class SmsService {
     final generation = _generation;
     AppSettings.liveLocationSharing.addListener(_sharingChanged);
     AppSettings.loadFailed.addListener(_sharingChanged);
-    _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+    _authSub = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges().listen((user) {
       if (generation == _generation && user?.uid != uid) stopLocationUpdates();
     });
-    _chatSub = FirebaseFirestore.instance
-        .collection('sos_chats_v2')
+    _chatSub = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+        .collection(EvaluationFirebase.collectionPath('sos_chats_v2'))
         .doc(chatId)
         .snapshots(includeMetadataChanges: true)
         .listen(
@@ -128,8 +130,8 @@ class SmsService {
         return;
       }
       final d =
-          (await FirebaseFirestore.instance
-                  .collection('sos_chats_v2')
+          (await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+                  .collection(EvaluationFirebase.collectionPath('sos_chats_v2'))
                   .doc(chatId)
                   .get(const GetOptions(source: Source.server))
                   .timeout(const Duration(seconds: 8)))

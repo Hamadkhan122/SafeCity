@@ -1,6 +1,8 @@
+import '../services/evaluation_firebase.dart';
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 import 'package:flutter/services.dart';
 import '../widgets/brand_logo.dart';
 import 'home_screen.dart';
@@ -42,7 +44,7 @@ class _SplashScreenState extends State<SplashScreen>
 
   void _openApp() {
     if (!mounted) return;
-    final signedIn = FirebaseAuth.instance.currentUser != null;
+    final signedIn = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser != null;
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
         transitionDuration: MediaQuery.disableAnimationsOf(context)
@@ -84,6 +86,12 @@ class _SplashScreenState extends State<SplashScreen>
                 colors: [Color(0xFF174C92), _navy, Color(0xFF041329)],
                 stops: [0, .47, 1],
               ),
+            ),
+          ),
+          const Positioned.fill(
+            child: PakistanMapBackdrop(
+              darkSurface: true,
+              child: SizedBox.expand(),
             ),
           ),
           SafeArea(

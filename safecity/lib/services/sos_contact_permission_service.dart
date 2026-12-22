@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -23,8 +24,8 @@ class SosContactPermissionService {
       throw ArgumentError('Invalid contact account');
     }
 
-    return FirebaseFirestore.instance
-        .collection('sos_contact_permissions')
+    return FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+        .collection(EvaluationFirebase.collectionPath('sos_contact_permissions'))
         .doc(recipientUid)
         .collection('owners')
         .doc(ownerUid);
@@ -36,7 +37,7 @@ class SosContactPermissionService {
     bool phoneMode = false,
     String? phone,
   }) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (uid == null || (uid != recipientUid && uid != ownerUid)) {
       throw StateError('Unauthorized contact check');
@@ -47,16 +48,16 @@ class SosContactPermissionService {
           recipientUid == ownerUid || phone == null) {
         return false;
       }
-      final db = FirebaseFirestore.instance;
-      final link = await db.collection('sos_phone_permissions').doc(recipientUid)
+      final db = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
+      final link = await db.collection(EvaluationFirebase.collectionPath('sos_phone_permissions')).doc(recipientUid)
           .collection('owners').doc(ownerUid).get(const GetOptions(source: Source.server));
       if (!link.exists || link.data()?['allowed'] != true ||
           link.data()?['phone'] != phone) {
         return false;
       }
-      final pref = await db.collection('sos_phone_preferences').doc(recipientUid)
+      final pref = await db.collection(EvaluationFirebase.collectionPath('sos_phone_preferences')).doc(recipientUid)
           .get(const GetOptions(source: Source.server));
-      return FirebaseAuth.instance.currentUser?.uid == uid &&
+      return FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid &&
           pref.data()?['enabled'] == true && pref.data()?['phone'] == phone &&
           pref.data()?['epoch'] == link.data()?['epoch'];
     }
@@ -66,7 +67,7 @@ class SosContactPermissionService {
       ownerUid,
     ).get(const GetOptions(source: Source.server));
 
-    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
       throw StateError('Account changed');
     }
 
@@ -74,7 +75,7 @@ class SosContactPermissionService {
   }
 
   static Future<void> approve(String ownerUid) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (uid == null) {
       throw StateError('Sign in required');
@@ -82,8 +83,8 @@ class SosContactPermissionService {
 
     final ref = _ref(uid, ownerUid);
 
-    await FirebaseFirestore.instance.runTransaction((transaction) async {
-      if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).runTransaction((transaction) async {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
         throw StateError('Account changed');
       }
 
@@ -96,7 +97,7 @@ class SosContactPermissionService {
   }
 
   static Future<void> revoke(String ownerUid) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (uid == null) {
       throw StateError('Sign in required');

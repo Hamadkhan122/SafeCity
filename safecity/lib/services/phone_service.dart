@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -21,6 +22,7 @@ class PhoneService {
     String? label,
     bool confirm = true,
   }) async {
+    if (EvaluationFirebase.enabled) return;
     final cleaned = _clean(number);
     if (cleaned.isEmpty) return;
 

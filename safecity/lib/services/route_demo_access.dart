@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -41,7 +42,7 @@ class RouteDemoAccess {
 
   static void init() {
     if (_auth != null) return;
-    final auth = FirebaseAuth.instance;
+    final auth = FirebaseAuth.instanceFor(app: EvaluationFirebase.app);
     _auth = auth;
     WidgetsBinding.instance.addObserver(_DemoLifecycle());
     // App-lifetime listener; auth changes always start a new OFF session.

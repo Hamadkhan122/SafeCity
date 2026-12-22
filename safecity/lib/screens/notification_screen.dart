@@ -1,3 +1,4 @@
+import '../widgets/pakistan_map_backdrop.dart';
 import '../theme/app_appearance.dart';
 import '../widgets/labeled_choice.dart';
 import '../widgets/surface_section.dart';
@@ -182,9 +183,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
       builder: (context) {
         final colors = Theme.of(context).colorScheme;
         return Scaffold(
-          backgroundColor: _dark
-              ? const Color(0xFF0B1220)
-              : const Color(0xFFF4F7FC),
+          backgroundColor: Colors.transparent,
           appBar: AppBar(
             backgroundColor: colors.surface,
             foregroundColor: colors.onSurface,
@@ -206,7 +205,8 @@ class _NotificationScreenState extends State<NotificationScreen> {
               ),
             ],
           ),
-          body: SafeArea(
+          body: PakistanMapBackdrop(
+            child: SafeArea(
             top: false,
             child: StreamBuilder<NotificationFeed>(
               stream: _stream,
@@ -376,6 +376,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
                   ),
                 );
               },
+            ),
             ),
           ),
         );

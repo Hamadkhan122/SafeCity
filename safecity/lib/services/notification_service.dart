@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -53,7 +54,7 @@ class NotificationReadStore {
 class NotificationService {
   final _store = NotificationReadStore();
   CollectionReference<Map<String, dynamic>> get _collection =>
-      FirebaseFirestore.instance.collection('notifications');
+      FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).collection(EvaluationFirebase.collectionPath('notifications'));
 
   static List<NotificationModel> forAccount(
     Iterable<NotificationModel> items,
@@ -70,13 +71,13 @@ class NotificationService {
 
   /// Explicit refresh only; the existing snapshots subscription remains active.
   Future<void> refreshFromServer() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) throw StateError('Sign in required');
     await _collection
         .orderBy('createdAt', descending: true)
         .get(const GetOptions(source: Source.server))
         .timeout(const Duration(seconds: 12));
-    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
       throw StateError('Account changed');
     }
   }
@@ -158,7 +159,7 @@ class NotificationService {
             if (valid(run)) fail(e, s);
           }
         });
-        authSub = FirebaseAuth.instance.authStateChanges().listen(
+        authSub = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges().listen(
           switchAccount,
           onError: fail,
         );
@@ -197,7 +198,7 @@ class NotificationService {
   Future<void> markAsRead(String id) => markAllAsRead([id]);
 
   Future<void> markAllAsRead(Iterable<String> ids) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) throw StateError('Sign in to save read status');
     await _store.mark(uid, ids);
   }
@@ -231,7 +232,7 @@ class NotificationService {
       return;
     }
     final ref = _collection.doc('report_$reportDocId');
-    await FirebaseFirestore.instance.runTransaction((tx) async {
+    await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).runTransaction((tx) async {
       if ((await tx.get(ref)).exists) return;
       tx.set(ref, data);
     });

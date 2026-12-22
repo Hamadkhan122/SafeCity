@@ -78,14 +78,16 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // Accident detection: streams strong accelerations (m/s^2, gravity
-        // removed). Only values above ~1.4 g are sent to keep traffic low.
+        // Real gravity-free motion samples, including below-threshold readings.
+        // Dart owns sensitivity, confirmation, cooldown and the SOS countdown.
         EventChannel(messenger, "safecity/accel").setStreamHandler(
             object : EventChannel.StreamHandler {
                 private var listener: SensorEventListener? = null
 
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                     val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+                    listener?.let { sm.unregisterListener(it) }
+                    listener = null
                     val linear = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
                     val sensor = linear ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
                     if (sensor == null) {
@@ -93,19 +95,54 @@ class MainActivity : FlutterActivity() {
                         return
                     }
                     val removeGravity = linear == null
-                    listener = object : SensorEventListener {
+                    val callback = object : SensorEventListener {
+                        private val gravity = DoubleArray(3)
+                        private var firstTimestamp = 0L
+                        private var previousTimestamp = 0L
+
                         override fun onSensorChanged(e: SensorEvent) {
-                            val x = e.values[0].toDouble()
-                            val y = e.values[1].toDouble()
-                            val z = e.values[2].toDouble()
-                            var mag = Math.sqrt(x * x + y * y + z * z)
-                            if (removeGravity) mag = Math.abs(mag - SensorManager.GRAVITY_EARTH)
-                            if (mag > 14.0) events.success(mag)
+                            if (!isVisible || e.values.size < 3) {
+                                firstTimestamp = 0L
+                                previousTimestamp = 0L
+                                return
+                            }
+                            if (e.values.take(3).any { !it.isFinite() }) return
+                            if (firstTimestamp == 0L) {
+                                firstTimestamp = e.timestamp
+                                previousTimestamp = e.timestamp
+                                for (i in 0..2) gravity[i] = e.values[i].toDouble()
+                            }
+                            // On phones without a linear acceleration sensor, subtract
+                            // a per-axis low-pass gravity estimate, not scalar magnitude.
+                            val dt = ((e.timestamp - previousTimestamp) / 1e9)
+                                .coerceIn(0.001, 0.2)
+                            previousTimestamp = e.timestamp
+                            val alpha = 0.8 / (0.8 + dt)
+                            var squared = 0.0
+                            for (i in 0..2) {
+                                val value = e.values[i].toDouble()
+                                if (removeGravity) gravity[i] = alpha * gravity[i] + (1 - alpha) * value
+                                val motion = if (removeGravity) value - gravity[i] else value
+                                squared += motion * motion
+                            }
+                            // Avoid triggering during sensor startup/gravity settling.
+                            if (e.timestamp - firstTimestamp < 500_000_000L) return
+                            val magnitude = Math.sqrt(squared)
+                            if (magnitude.isFinite()) events.success(magnitude)
                         }
 
                         override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
                     }
-                    sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+                    try {
+                        if (sm.registerListener(callback, sensor, SensorManager.SENSOR_DELAY_GAME)) {
+                            listener = callback
+                        } else {
+                            events.error("SENSOR_REGISTRATION_FAILED", "Could not start motion sensor", null)
+                        }
+                    } catch (e: Exception) {
+                        sm.unregisterListener(callback)
+                        events.error("SENSOR_REGISTRATION_FAILED", "Could not start motion sensor", null)
+                    }
                 }
 
                 override fun onCancel(arguments: Any?) {

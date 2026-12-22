@@ -1,3 +1,4 @@
+import '../services/evaluation_firebase.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -52,7 +53,7 @@ class _SignupScreenState extends State<SignupScreen> {
         final name = _name.text.trim();
         final email = _email.text.trim();
         final phone = _phone.text.trim();
-        final credential = await FirebaseAuth.instance
+        final credential = await FirebaseAuth.instanceFor(app: EvaluationFirebase.app)
             .createUserWithEmailAndPassword(
               email: email,
               password: _password.text,
@@ -69,11 +70,11 @@ class _SignupScreenState extends State<SignupScreen> {
           'createdAt': Timestamp.now(),
         };
       }
-      if (FirebaseAuth.instance.currentUser?.uid != _pendingUid) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != _pendingUid) {
         throw StateError('Registration session changed');
       }
-      await FirebaseFirestore.instance
-          .collection('users')
+      await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+          .collection(EvaluationFirebase.collectionPath('users'))
           .doc(_pendingUid!)
           .set(_pendingProfile!, SetOptions(merge: true));
       if (!mounted) return;

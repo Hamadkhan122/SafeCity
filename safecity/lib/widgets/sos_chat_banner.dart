@@ -1,3 +1,4 @@
+import '../services/evaluation_firebase.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -33,7 +34,7 @@ class _SosChatBannerState extends State<SosChatBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != widget.uid) {
       return const SizedBox.shrink();
     }
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(

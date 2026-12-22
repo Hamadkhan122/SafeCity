@@ -1,4 +1,6 @@
+import 'services/evaluation_firebase.dart';
 import 'theme/app_appearance.dart';
+import 'widgets/pakistan_map_backdrop.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 
@@ -19,20 +21,25 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await EvaluationFirebase.init();
 
   await AppSettings.load();
   await AppAppearance.load();
-  await AnalyticsService.init();
-  await CrashlyticsService.init();
-  await PerformanceService.init();
-  AccidentDetectionService.init();
+  if (!EvaluationFirebase.enabled) {
+    await AnalyticsService.init();
+    await CrashlyticsService.init();
+    await PerformanceService.init();
+    AccidentDetectionService.init();
+  }
 
   runApp(const SafeCityApp());
   RouteDemoAccess.init();
-  SosPushService.init();
-  SosPushNavigation.init();
-  // Pop-up incident alerts through native service.
-  IncidentAlertBridge.init();
+  if (!EvaluationFirebase.enabled) {
+    SosPushService.init();
+    SosPushNavigation.init();
+    // Pop-up incident alerts through native service.
+    IncidentAlertBridge.init();
+  }
 }
 
 class SafeCityApp extends StatelessWidget {
@@ -61,7 +68,10 @@ class SafeCityApp extends StatelessWidget {
                       appearance.percent / 100,
                     ),
             ),
-            child: child ?? const SizedBox.shrink(),
+            child: PakistanMapBackdrop(
+              fullPage: true,
+              child: EvaluationFirebase.banner(child ?? const SizedBox.shrink()),
+            ),
           );
         },
         home: const SplashScreen(),

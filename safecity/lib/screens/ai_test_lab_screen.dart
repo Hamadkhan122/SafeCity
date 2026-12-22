@@ -131,7 +131,7 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
   Widget _panel(Widget child) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: _card,
+      color: _card.withValues(alpha: .76),
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: _border),
     ),
@@ -191,7 +191,7 @@ class _AiTestLabScreenState extends State<AiTestLabScreen> {
     return Theme(
       data: theme,
       child: Scaffold(
-        backgroundColor: _bg,
+        backgroundColor: Colors.transparent,
         appBar: AppBar(
           backgroundColor: _card,
           foregroundColor: _ink,

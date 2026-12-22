@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -39,7 +40,7 @@ class SosPushNavigation with WidgetsBindingObserver {
       ),
     );
 
-    FirebaseAuth.instance.authStateChanges().listen((user) {
+    FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges().listen((user) {
       if (user == null || user.uid != _readyUid) {
         _readyUid = null;
       }
@@ -68,7 +69,7 @@ class SosPushNavigation with WidgetsBindingObserver {
   static void homeReady() {
     if (!_supported) return;
 
-    _readyUid = FirebaseAuth.instance.currentUser?.uid;
+    _readyUid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     unawaited(_openPending());
   }
 
@@ -76,7 +77,7 @@ class SosPushNavigation with WidgetsBindingObserver {
   // default. Display a generic in-app notice, never private payload text.
   static void _showForegroundNotice(RemoteMessage message) {
     if (message.data['kind'] != 'sos_chat') return;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     final recipient = message.data['recipientUid'];
     final chatId = message.data['chatId'];
     if (uid == null ||
@@ -104,7 +105,7 @@ class SosPushNavigation with WidgetsBindingObserver {
           // Existing _receive/_openPending performs server membership and
           // consent verification before opening the chat.
           onPressed: () {
-            if (FirebaseAuth.instance.currentUser?.uid == uid) {
+            if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid) {
               _receive(message);
             }
           },
@@ -126,7 +127,7 @@ class SosPushNavigation with WidgetsBindingObserver {
       return;
     }
 
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (uid != null && uid != recipient) return;
 
@@ -143,7 +144,7 @@ class SosPushNavigation with WidgetsBindingObserver {
 
   static Future<void> _openPending() async {
     final message = _pending;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (!_supported ||
         _opening ||
@@ -165,8 +166,8 @@ class SosPushNavigation with WidgetsBindingObserver {
     _opening = true;
 
     try {
-      final snapshot = await FirebaseFirestore.instance
-          .collection('sos_chats_v2')
+      final snapshot = await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+          .collection(EvaluationFirebase.collectionPath('sos_chats_v2'))
           .doc(chatId)
           .get(const GetOptions(source: Source.server))
           .timeout(const Duration(seconds: 8));
@@ -198,7 +199,7 @@ class SosPushNavigation with WidgetsBindingObserver {
       ).timeout(const Duration(seconds: 5));
 
       if (!approved ||
-          FirebaseAuth.instance.currentUser?.uid != uid ||
+          FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid ||
           _readyUid != uid ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         return;

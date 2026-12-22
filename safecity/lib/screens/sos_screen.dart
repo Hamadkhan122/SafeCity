@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 // SAFECITY FINAL CONNECT UI CLEANUP
 import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
@@ -56,7 +58,13 @@ class SosScreen extends StatefulWidget {
   /// (used by Accident Detection when the user doesn't respond).
   final bool autoSend;
   final String? reason;
-  const SosScreen({super.key, this.autoSend = false, this.reason});
+  final bool Function()? autoSendAllowed;
+  const SosScreen({
+    super.key,
+    this.autoSend = false,
+    this.reason,
+    this.autoSendAllowed,
+  });
 
   @override
   State<SosScreen> createState() => _SosScreenState();
@@ -174,7 +182,7 @@ class _SosScreenState extends State<SosScreen> {
       loadingContact = true;
       _contactError = false;
     });
-    final user = FirebaseAuth.instance.currentUser;
+    final user = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser;
     if (user == null) {
       setState(() {
         loadingContact = false;
@@ -183,7 +191,7 @@ class _SosScreenState extends State<SosScreen> {
       return;
     }
     try {
-      final ref = FirebaseFirestore.instance.collection('users').doc(user.uid);
+      final ref = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).collection(EvaluationFirebase.collectionPath('users')).doc(user.uid);
       DocumentSnapshot<Map<String, dynamic>> doc;
       try {
         doc = await ref.get().timeout(const Duration(seconds: 6));
@@ -193,7 +201,7 @@ class _SosScreenState extends State<SosScreen> {
             .timeout(const Duration(seconds: 3));
         if (!doc.exists) rethrow;
       }
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) {
+      if (!mounted || FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != user.uid) {
         return;
       }
       final data = doc.data() ?? {};
@@ -224,8 +232,9 @@ class _SosScreenState extends State<SosScreen> {
       });
       if (widget.autoSend && !_autoSent) {
         _autoSent = true;
-        if (valid && !doc.metadata.hasPendingWrites) {
-          await _sendSOS();
+        if (valid && !doc.metadata.hasPendingWrites &&
+            (widget.autoSendAllowed?.call() ?? true)) {
+          await _sendSOS(automatic: true);
         } else {
           _snack(
             'Automatic SOS not sent. Confirm your emergency contact and tap SOS.',
@@ -248,7 +257,7 @@ class _SosScreenState extends State<SosScreen> {
 
   Future<void> _saveEmergencyContact() async {
     if (_savingContact || isSendingSOS || openingChat) return;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) return;
     final name = nameController.text.trim();
     final phone = phoneController.text.trim();
@@ -265,8 +274,8 @@ class _SosScreenState extends State<SosScreen> {
     }
     setState(() => _savingContact = true);
     try {
-      await FirebaseFirestore.instance
-          .collection('users')
+      await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+          .collection(EvaluationFirebase.collectionPath('users'))
           .doc(uid)
           .set({
             'emergency_contact': {
@@ -276,7 +285,7 @@ class _SosScreenState extends State<SosScreen> {
             },
           }, SetOptions(merge: true))
           .timeout(const Duration(seconds: 12));
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (!mounted || FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
       FocusScope.of(context).unfocus();
       setState(() {
         _contactOwnerUid = uid;
@@ -486,7 +495,12 @@ class _SosScreenState extends State<SosScreen> {
   // ---------------------------------------------------------------
   // SOS — SDD Function 9
   // ---------------------------------------------------------------
-  Future<void> _sendSOS() async {
+  Future<void> _sendSOS({bool automatic = false}) async {
+    bool permitted() => !automatic || (widget.autoSendAllowed?.call() ?? true);
+    if (!permitted()) {
+      _snack('Automatic SOS cancelled. Tap SOS if you still need help.');
+      return;
+    }
     if (_dispatchInProgress ||
         isSendingSOS ||
         _savingContact ||
@@ -496,7 +510,7 @@ class _SosScreenState extends State<SosScreen> {
     }
     final phone = emergencyContactPhone;
     final name = emergencyContactName;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (phone == null ||
         !_isValidPhone(phone) ||
         uid == null ||
@@ -519,7 +533,11 @@ class _SosScreenState extends State<SosScreen> {
     bool trackingStarted = false;
     try {
       final p = await _freshPosition(seconds: 12);
-      if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (!mounted || !permitted()) {
+        if (mounted) _snack('Automatic SOS cancelled. Tap SOS if you still need help.');
+        return;
+      }
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
       final text = p == null
           ? SmsService.sosWithoutLocation(sender, reason)
           : SmsService.sosText(sender, reason, p.latitude, p.longitude);
@@ -530,11 +548,11 @@ class _SosScreenState extends State<SosScreen> {
         phone,
         text,
       ).timeout(const Duration(seconds: 25), onTimeout: () => false);
-      if (FirebaseAuth.instance.currentUser?.uid == uid) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid) {
         String? alertId;
         try {
-          final ref = FirebaseFirestore.instance
-              .collection('sos_alerts_v2')
+          final ref = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+              .collection(EvaluationFirebase.collectionPath('sos_alerts_v2'))
               .doc();
           await ref
               .set({
@@ -552,7 +570,7 @@ class _SosScreenState extends State<SosScreen> {
         } catch (_) {
           // A timed-out write may still complete. Do not automatically retry.
         }
-        if (FirebaseAuth.instance.currentUser?.uid == uid) {
+        if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid) {
           try {
             chatId = await SosChatService.startChat(
               latitude: p?.latitude,
@@ -572,7 +590,7 @@ class _SosScreenState extends State<SosScreen> {
       smsAutoSent = await smsRequest;
       if (smsAutoSent &&
           chatId != null &&
-          FirebaseAuth.instance.currentUser?.uid == uid &&
+          FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid &&
           SosPolicy.sharingAllowed) {
         SmsService.startLocationUpdates(
           chatId: chatId,
@@ -581,9 +599,9 @@ class _SosScreenState extends State<SosScreen> {
         );
         trackingStarted = true;
       }
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (!mounted || FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
       final chatStatus = await _chatRecipientStatus(chatId, uid);
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (!mounted || FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
       await _showConfirmation(
         chatStatus: chatStatus,
         phone: phone,
@@ -610,13 +628,13 @@ class _SosScreenState extends State<SosScreen> {
   Future<String> _chatRecipientStatus(String? chatId, String uid) async {
     if (chatId == null) return 'Emergency chat not confirmed.';
     try {
-      final snap = await FirebaseFirestore.instance
-          .collection('sos_chats_v2')
+      final snap = await FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+          .collection(EvaluationFirebase.collectionPath('sos_chats_v2'))
           .doc(chatId)
           .get(const GetOptions(source: Source.server))
           .timeout(const Duration(seconds: 4));
       final data = snap.data();
-      if (FirebaseAuth.instance.currentUser?.uid != uid ||
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid ||
           data == null ||
           data['ownerId'] != uid ||
           data['active'] != true ||
@@ -646,7 +664,7 @@ class _SosScreenState extends State<SosScreen> {
         phoneMode: data['contactMode'] == 'phone',
         phone: data['contactPhone'] as String?,
       ).timeout(const Duration(seconds: 4));
-      if (FirebaseAuth.instance.currentUser?.uid != uid || !approved) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid || !approved) {
         return 'Emergency contact approval not confirmed. Use SMS or call.';
       }
       return 'Online contact linked to chat. Notification delivery is not confirmed.';
@@ -765,14 +783,14 @@ class _SosScreenState extends State<SosScreen> {
 
   Future<void> _openLiveChat() async {
     if (openingChat || isSendingSOS || _savingContact) return;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) return;
     setState(() => openingChat = true);
     try {
       final id = await SosChatService.activeChatId().timeout(
         const Duration(seconds: 12),
       );
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      if (!mounted || FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
       if (id == null) {
         _snack(
           'No active previous SOS session. Use SafeCity Connect for new chats.',
@@ -790,7 +808,7 @@ class _SosScreenState extends State<SosScreen> {
   Widget _panel(Widget child) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: _colors.surface,
+      color: _colors.surface.withValues(alpha: .76),
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: _colors.outline),
     ),
@@ -825,7 +843,7 @@ class _SosScreenState extends State<SosScreen> {
     return Theme(
       data: _theme,
       child: Scaffold(
-        backgroundColor: _theme.scaffoldBackgroundColor,
+        backgroundColor: Colors.transparent,
         appBar: AppBar(
           // Phase 45 polish: adaptive emergency header
           backgroundColor: _colors.surface,
@@ -851,7 +869,8 @@ class _SosScreenState extends State<SosScreen> {
             ),
           ],
         ),
-        body: SafeArea(
+        body: PakistanMapBackdrop(
+          child: SafeArea(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
@@ -1032,7 +1051,7 @@ class _SosScreenState extends State<SosScreen> {
                               emergencyContactPhone == null ||
                               isEditingContact ||
                               _contactOwnerUid !=
-                                  FirebaseAuth.instance.currentUser?.uid
+                                  FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid
                           ? null
                           : () async {
                               final phone = emergencyContactPhone;
@@ -1157,6 +1176,7 @@ class _SosScreenState extends State<SosScreen> {
                   ),
               ],
             ],
+          ),
           ),
         ),
       ),
@@ -1383,7 +1403,7 @@ class _PreviousSosPermissionsScreen extends StatefulWidget {
 
 class _PreviousSosPermissionsScreenState
     extends State<_PreviousSosPermissionsScreen> {
-  final _uid = FirebaseAuth.instance.currentUser?.uid;
+  final _uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
   late final Stream<QuerySnapshot<Map<String, dynamic>>>? _inbox;
 
   @override
@@ -1395,7 +1415,7 @@ class _PreviousSosPermissionsScreenState
 
   bool _busy = false;
   bool get _sameUser =>
-      _uid != null && FirebaseAuth.instance.currentUser?.uid == _uid;
+      _uid != null && FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == _uid;
 
   Future<void> _revoke(String owner, String email) async {
     if (_busy || !_sameUser) return;
@@ -1441,6 +1461,7 @@ class _PreviousSosPermissionsScreenState
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
     appBar: AppBar(title: const Text('Previous SOS permissions')),
     body: !_sameUser
         ? const Center(child: Text('Sign in again.'))

@@ -213,7 +213,7 @@ class _ConnectLiveLocationState extends State<ConnectLiveLocation>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => Scaffold(backgroundColor: Colors.transparent,
     appBar: AppBar(title: const Text('Live location')),
     body: ListView(
       padding: const EdgeInsets.all(20),

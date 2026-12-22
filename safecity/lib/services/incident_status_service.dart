@@ -1,3 +1,6 @@
+import 'evaluation_firebase.dart';
+import 'sample_incident_data.dart';
+import 'confirmed_evidence_pair.dart';
 // SafeCity - Incident status: is an incident still ACTIVE or CLEARED?
 // ===================================================================
 // Committee requirement: when an incident is over (fire put out, accident
@@ -55,7 +58,7 @@ class IncidentStatusService {
   IncidentStatusService._();
 
   static CollectionReference<Map<String, dynamic>> get _col =>
-      FirebaseFirestore.instance.collection("incident_updates");
+      FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).collection(EvaluationFirebase.collectionPath('incident_updates'));
 
   static const Map<String, Duration> activeWindow = {
     "Accident": Duration(hours: 6),
@@ -68,25 +71,53 @@ class IncidentStatusService {
 
   /// Live answers of all incidents: report doc id -> votes.
   static Stream<Map<String, IncidentVotes>> watchVotes() {
-    final me = FirebaseAuth.instance.currentUser?.uid;
+    final me = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     return _col.snapshots().map((snap) => _aggregate(snap.docs, me));
   }
 
   /// Null means the latest vote snapshot is not server-confirmed.
-  static Stream<Map<String, IncidentVotes>?> watchConfirmedVotes() {
-    final me = FirebaseAuth.instance.currentUser?.uid;
-    return _col
-        .snapshots(includeMetadataChanges: true)
-        .map(
-          (snap) => snap.metadata.isFromCache || snap.metadata.hasPendingWrites
-              ? null
-              : _aggregate(snap.docs, me),
-        );
+  static Stream<Map<String, IncidentVotes>?> watchConfirmedVotes({
+    bool samplePreview = false,
+  }) {
+    if (samplePreview) {
+      if (!SampleIncidentData.combinedPreviewEnabled || EvaluationFirebase.enabled) {
+        return Stream.value(null);
+      }
+      return ConfirmedEvidencePair.combine<Map<String, IncidentVotes>,
+          Map<String, IncidentVotes>, Map<String, IncidentVotes>>(
+        _confirmedVotes(sample: false, scopeIds: true),
+        _confirmedVotes(sample: true, scopeIds: true),
+        (live, sample) => {...live, ...sample},
+      );
+    }
+    return _confirmedVotes(sample: false, scopeIds: false);
+  }
+
+  static Stream<Map<String, IncidentVotes>?> _confirmedVotes({
+    required bool sample,
+    required bool scopeIds,
+  }) {
+    final me = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
+    final source = sample
+        ? FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+            .collection(SampleIncidentData.path('incident_updates'))
+        : _col;
+    return source.snapshots(includeMetadataChanges: true).map((snap) {
+      if (snap.metadata.isFromCache || snap.metadata.hasPendingWrites) return null;
+      final votes = _aggregate(snap.docs.where((doc) =>
+          (!sample && EvaluationFirebase.enabled) ||
+          SampleIncidentData.belongsTo(doc.data(), sample: sample)).toList(), me);
+      if (!scopeIds) return votes;
+      return {
+        for (final entry in votes.entries)
+          SampleIncidentData.previewId(entry.key, sample: sample): entry.value,
+      };
+    });
   }
 
   /// Null means votes are not confirmed by the server, not zero answers.
   static Stream<IncidentVotes?> watchConfirmedVotesOf(String reportDocId) {
-    final me = FirebaseAuth.instance.currentUser?.uid;
+    final me = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     return _col
         .where("reportId", isEqualTo: reportDocId)
         .snapshots(includeMetadataChanges: true)
@@ -99,7 +130,7 @@ class IncidentStatusService {
 
   /// Live answers of ONE incident (incident details screen).
   static Stream<IncidentVotes> watchVotesOf(String reportDocId) {
-    final me = FirebaseAuth.instance.currentUser?.uid;
+    final me = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     return _col
         .where("reportId", isEqualTo: reportDocId)
         .snapshots()
@@ -157,7 +188,7 @@ class IncidentStatusService {
 
   /// "cleared" (true) or "still there" (false) answer of the current user.
   static Future<void> vote(String reportDocId, bool cleared) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) throw StateError("Please log in first");
     await _col.add({
       "reportId": reportDocId,

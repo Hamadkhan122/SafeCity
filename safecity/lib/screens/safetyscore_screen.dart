@@ -1,3 +1,4 @@
+import '../widgets/pakistan_map_backdrop.dart';
 import '../theme/app_appearance.dart';
 // SafeCity - report-based area safety (UC-08).
 import 'package:flutter/material.dart';
@@ -7,19 +8,21 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../models/incident_model.dart';
 import '../services/safety_evidence_feed.dart';
+import '../services/sample_incident_data.dart';
 import '../services/safety_score_service.dart';
 import '../widgets/safety_map_search.dart';
 import 'my_reports_screen.dart';
 
 class SafetyScoreScreen extends StatefulWidget {
-  const SafetyScoreScreen({super.key});
+  const SafetyScoreScreen({super.key, this.samplePreview = false});
+  final bool samplePreview;
 
   @override
   State<SafetyScoreScreen> createState() => _SafetyScoreScreenState();
 }
 
 class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
-  final _feed = SafetyEvidenceFeed();
+  late final _feed = SafetyEvidenceFeed(samplePreview: widget.samplePreview);
   GoogleMapController? _map;
   bool _mapVisible = false;
   bool get _dark => Theme.of(context).brightness == Brightness.dark;
@@ -40,7 +43,13 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
     _feed.addListener(_recompute);
     _feed.start();
     _loadStyle();
-    _locate();
+    if (widget.samplePreview) {
+      _radius = SafetyScoreService.defaultRadiusMeters;
+      _select(const LatLng(SampleIncidentData.latitude, SampleIncidentData.longitude),
+          'Abbottabad demo area');
+    } else {
+      _locate();
+    }
   }
 
   Future<void> _loadStyle() async {
@@ -95,6 +104,11 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
   }
 
   Future<void> _locate() async {
+    if (widget.samplePreview) {
+      _select(const LatLng(SampleIncidentData.latitude, SampleIncidentData.longitude),
+          'Abbottabad demo area');
+      return;
+    }
     final run = ++_locationRun;
     setState(() {
       _locating = true;
@@ -191,9 +205,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
             : result.color;
         final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
         return Scaffold(
-          backgroundColor: _dark
-              ? const Color(0xff0B1425)
-              : const Color(0xffF3F6FB),
+          backgroundColor: Colors.transparent,
           appBar: AppBar(
             backgroundColor: colors.surface,
             foregroundColor: colors.onSurface,
@@ -203,7 +215,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                 : SystemUiOverlayStyle.dark,
             // Phase 45 polish: explicit title contrast
             title: Text(
-              'Safety Score',
+              widget.samplePreview ? 'Combined demo score' : 'Safety Score',
               style: TextStyle(
                 color: colors.onSurface,
                 fontWeight: FontWeight.w800,
@@ -224,9 +236,20 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
               ),
             ],
           ),
-          body: SafeArea(
+          body: PakistanMapBackdrop(
+            child: SafeArea(
             child: Column(
               children: [
+                if (widget.samplePreview)
+                  const Material(
+                    color: Color(0xff854d0e),
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Text('DEMO · Real + sample reports · not live safety',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white)),
+                    ),
+                  ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                   child: SafetyMapSearch(onSelected: _select),
@@ -324,12 +347,14 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                                 markerId: MarkerId('inc_${i.id}'),
                                 position: LatLng(i.latitude, i.longitude),
                                 icon: BitmapDescriptor.defaultMarkerWithHue(
-                                  i.resolved
-                                      ? BitmapDescriptor.hueGreen
-                                      : _hue(i.category),
+                                  widget.samplePreview && i.isDemo
+                                      ? BitmapDescriptor.hueViolet
+                                      : i.resolved
+                                          ? BitmapDescriptor.hueGreen
+                                          : _hue(i.category),
                                 ),
                                 infoWindow: InfoWindow(
-                                  title: i.category,
+                                  title: widget.samplePreview && i.isDemo ? 'SAMPLE · ${i.category}' : i.category,
                                   snippet: i.resolved
                                       ? 'Cleared / ended'
                                       : i.status,
@@ -375,6 +400,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
                   ),
               ],
             ),
+            ),
           ),
         );
       },
@@ -387,7 +413,7 @@ class _SafetyScoreScreenState extends State<SafetyScoreScreen> {
     final estimate = _feed.estimated;
     final color = estimate ? colors.onSurface : r?.color ?? colors.primary;
     return Material(
-      color: colors.surface,
+      color: colors.surface.withValues(alpha: .76),
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
