@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 // SafeCity - Free image storage (Cloudinary)
 // ==========================================
 // Replaces Firebase Storage (needs the paid Blaze plan).
@@ -28,6 +29,9 @@ class CloudinaryService {
   /// Uploads [file] and returns a display-ready https URL
   /// (auto format/quality, max width 1080 -> less data for viewers).
   static Future<String> uploadReportImage(File file, String reportId) async {
+    if (EvaluationFirebase.enabled) {
+      throw StateError("Image uploads disabled in evaluation mode");
+    }
     if (!isConfigured) {
       throw StateError("Cloudinary is not configured (cloudName / uploadPreset)");
     }

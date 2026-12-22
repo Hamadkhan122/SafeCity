@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 // SAFECITY FINAL CONNECT UI CLEANUP
 import '../theme/app_appearance.dart';
 import '../widgets/surface_section.dart';
@@ -37,7 +39,7 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  late final Stream<User?> _auth = FirebaseAuth.instance.authStateChanges();
+  late final Stream<User?> _auth = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges();
   bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _signingOut = false;
   bool _confirming = false;
@@ -99,7 +101,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Theme(
       data: theme,
       child: Scaffold(
-        backgroundColor: theme.scaffoldBackgroundColor,
+        backgroundColor: Colors.transparent,
         appBar: AppBar(
           backgroundColor: theme.scaffoldBackgroundColor,
           foregroundColor: colors.onSurface,
@@ -134,11 +136,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(width: 6),
           ],
         ),
-        body: SafeArea(
+        body: PakistanMapBackdrop(
+          child: SafeArea(
           top: false,
           child: StreamBuilder<User?>(
             stream: _auth,
-            initialData: FirebaseAuth.instance.currentUser,
+            initialData: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser,
             builder: (context, snap) {
               final user = snap.data;
               if (_signingOut) {
@@ -168,6 +171,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               );
             },
           ),
+          ),
         ),
       ),
     );
@@ -189,7 +193,7 @@ class _ProfileAccount extends StatefulWidget {
 
 class _ProfileAccountState extends State<_ProfileAccount> {
   DocumentReference<Map<String, dynamic>> get _ref =>
-      FirebaseFirestore.instance.collection('users').doc(widget.user.uid);
+      FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).collection(EvaluationFirebase.collectionPath('users')).doc(widget.user.uid);
   late Stream<DocumentSnapshot<Map<String, dynamic>>> _profile;
   late Stream<QuerySnapshot<Map<String, dynamic>>> _reports;
   bool _editing = false;
@@ -202,8 +206,8 @@ class _ProfileAccountState extends State<_ProfileAccount> {
 
   void _bindStreams() {
     _profile = _ref.snapshots(includeMetadataChanges: true);
-    _reports = FirebaseFirestore.instance
-        .collection('reports')
+    _reports = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+        .collection(EvaluationFirebase.collectionPath('reports'))
         .where('userId', isEqualTo: widget.user.uid)
         .snapshots(includeMetadataChanges: true);
   }
@@ -486,6 +490,7 @@ class _ProfileAccountState extends State<_ProfileAccount> {
   );
 
   Widget _panel(Widget child) => Card(
+    color: Theme.of(context).colorScheme.surface.withValues(alpha: .76),
     child: Padding(padding: const EdgeInsets.all(14), child: child),
   );
 
@@ -708,7 +713,7 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
 
   Future<void> _save() async {
     if (_saving || _unconfirmed || !_form.currentState!.validate()) return;
-    if (FirebaseAuth.instance.currentUser?.uid != widget.uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != widget.uid) {
       setState(
         () =>
             _error = 'Your session changed. Close this form and sign in again.',

@@ -282,7 +282,9 @@ service cloud.firestore {
     }
     match /reports/{reportId} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid &&
+        request.resource.data.get('isDemo', false) == false &&
+        !request.resource.data.keys().hasAny(['demoBatchId']);
       allow update, delete: if false;
     }
     match /meta/counters {
@@ -322,6 +324,15 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/reports/$(request.resource.data.reportId)) &&
         !(get(/databases/$(database)/documents/reports/$(request.resource.data.reportId)).data.get('status', 'Pending') in ['Rejected', 'Suspicious']);
       allow update, delete: if false;
+    }
+    // Read-only sample scenarios. Never write these through the app.
+    match /fyp_evaluation/fyp2026/reports/{reportId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /fyp_evaluation/fyp2026/incident_updates/{updateId} {
+      allow read: if signedIn();
+      allow write: if false;
     }
     // Other paths remain denied.
   }

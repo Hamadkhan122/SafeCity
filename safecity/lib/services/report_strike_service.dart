@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 // SafeCity - False-report strikes and reporting restriction
 // ==========================================================
 // Backs the warning on the report screen: "Submitting false information may
@@ -88,7 +89,7 @@ class ReportStrikeService {
 
   final FirebaseFirestore firestore;
   ReportStrikeService({FirebaseFirestore? firestore})
-    : firestore = firestore ?? FirebaseFirestore.instance;
+    : firestore = firestore ?? FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
 
   /// Strike code for an AIVE result, or null if the report was not a
   /// deliberate fake. [flags] are the AIVE flags.
@@ -106,7 +107,7 @@ class ReportStrikeService {
     final now = DateTime.now();
     final since = now.subtract(window);
     final snap = await firestore
-        .collection("reports")
+        .collection(EvaluationFirebase.collectionPath('reports'))
         .where("userId", isEqualTo: userId)
         .get(const GetOptions(source: Source.server))
         .timeout(const Duration(seconds: 10));

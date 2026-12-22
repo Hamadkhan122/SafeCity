@@ -1,3 +1,4 @@
+import '../services/evaluation_firebase.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -16,13 +17,13 @@ class SosContactPermissionScreen extends StatefulWidget {
 
 class _SosContactPermissionScreenState
     extends State<SosContactPermissionScreen> {
-  final _uid = FirebaseAuth.instance.currentUser?.uid;
+  final _uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
   bool _busy = false;
   String _status = '';
   DateTime? _lastVerification;
   bool get _sameUser =>
-      _uid != null && FirebaseAuth.instance.currentUser?.uid == _uid;
-  User? get _user => _sameUser ? FirebaseAuth.instance.currentUser : null;
+      _uid != null && FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == _uid;
+  User? get _user => _sameUser ? FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser : null;
   bool get _verified => _user?.emailVerified == true;
   Stream<QuerySnapshot<Map<String, dynamic>>>? _inbox;
 
@@ -141,6 +142,7 @@ class _SosContactPermissionScreenState
     );
     if (!_sameUser) {
       return Scaffold(
+        backgroundColor: Colors.transparent,
         appBar: header(),
         body: const Center(child: Text('Sign in again.')),
       );
@@ -152,6 +154,7 @@ class _SosContactPermissionScreenState
         target != null &&
         target != SosEmailContactService.normalize(_user?.email ?? '');
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: header(),
       body: SafeArea(
         child: ListView(

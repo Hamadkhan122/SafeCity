@@ -50,7 +50,7 @@ class NotificationTile extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
         color: n.isRead
-            ? colors.surface
+            ? colors.surface.withValues(alpha: .76)
             : colors.primaryContainer.withValues(alpha: .28),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),

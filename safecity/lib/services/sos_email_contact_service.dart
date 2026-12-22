@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -22,7 +23,7 @@ class SosEmailContactService {
     String email,
     String action,
   ) async {
-    final auth = FirebaseAuth.instance;
+    final auth = FirebaseAuth.instanceFor(app: EvaluationFirebase.app);
     final user = auth.currentUser;
     final target = normalize(email);
     if (user == null ||
@@ -60,7 +61,7 @@ class SosEmailContactService {
 
   static Future<String?> resolve(String? email) async {
     if (normalize(email ?? '') == null ||
-        FirebaseAuth.instance.currentUser?.emailVerified != true) {
+        FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.emailVerified != true) {
       return null;
     }
     try {
@@ -69,7 +70,7 @@ class SosEmailContactService {
       if (result['status'] == 'linked' &&
           uid is String &&
           RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(uid) &&
-          uid != FirebaseAuth.instance.currentUser?.uid) {
+          uid != FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid) {
         return uid;
       }
     } catch (_) {
@@ -79,8 +80,8 @@ class SosEmailContactService {
   }
 
   static Stream<QuerySnapshot<Map<String, dynamic>>> inbox(String uid) =>
-      FirebaseFirestore.instance
-          .collection('sos_email_requests')
+      FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+          .collection(EvaluationFirebase.collectionPath('sos_email_requests'))
           .doc(uid)
           .collection('owners')
           .snapshots(includeMetadataChanges: true);
@@ -88,21 +89,21 @@ class SosEmailContactService {
   /// Recipient-only transaction: acceptance and existing SOS permission are
   /// inseparable. Decline/revoke removes permission for new messages/location.
   static Future<void> decide(String ownerUid, bool accept) async {
-    final user = FirebaseAuth.instance.currentUser;
+    final user = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser;
     if (user == null ||
         ownerUid == user.uid ||
         !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(ownerUid)) {
       throw StateError('Invalid account');
     }
     if (accept && !user.emailVerified) throw StateError('Verify email first');
-    final db = FirebaseFirestore.instance;
+    final db = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
     final request = db
-        .collection('sos_email_requests')
+        .collection(EvaluationFirebase.collectionPath('sos_email_requests'))
         .doc(user.uid)
         .collection('owners')
         .doc(ownerUid);
     final permission = db
-        .collection('sos_contact_permissions')
+        .collection(EvaluationFirebase.collectionPath('sos_contact_permissions'))
         .doc(user.uid)
         .collection('owners')
         .doc(ownerUid);
@@ -110,7 +111,7 @@ class SosEmailContactService {
         .runTransaction((tx) async {
           final invitation = (await tx.get(request)).data();
           final grant = await tx.get(permission);
-          if (FirebaseAuth.instance.currentUser?.uid != user.uid ||
+          if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != user.uid ||
               invitation == null ||
               (accept && invitation['recipientEmail'] != user.email)) {
             throw StateError('Invitation unavailable for this account');

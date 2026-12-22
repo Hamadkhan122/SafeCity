@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -6,7 +7,7 @@ import 'sos_push_service.dart';
 class ConnectService {
   ConnectService(this.uid);
   final String uid;
-  final FirebaseFirestore db = FirebaseFirestore.instance;
+  final FirebaseFirestore db = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
   static const maxContacts = 50;
   static const maxRecipients = 10;
   static String? parseId(String input) {
@@ -28,33 +29,33 @@ class ConnectService {
   }
 
   void check() {
-    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
       throw StateError('Account changed. Reopen Connect.');
     }
   }
 
   CollectionReference<Map<String, dynamic>> get directory =>
-      db.collection('connect_directory');
+      db.collection(EvaluationFirebase.collectionPath('connect_directory'));
   CollectionReference<Map<String, dynamic>> get contacts =>
-      db.collection('connect_private').doc(uid).collection('contacts');
+      db.collection(EvaluationFirebase.collectionPath('connect_private')).doc(uid).collection('contacts');
   CollectionReference<Map<String, dynamic>> get blocks =>
-      db.collection('connect_private').doc(uid).collection('blocks');
+      db.collection(EvaluationFirebase.collectionPath('connect_private')).doc(uid).collection('blocks');
   CollectionReference<Map<String, dynamic>> get chats =>
-      db.collection('connect_chats');
+      db.collection(EvaluationFirebase.collectionPath('connect_chats'));
   String get myId => 'SC-$uid';
   Future<void> activate() async {
     check();
-    final user = FirebaseAuth.instance.currentUser!;
+    final user = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser!;
     await user.reload();
     check();
-    await FirebaseAuth.instance.currentUser!.getIdToken(true);
+    await FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser!.getIdToken(true);
     check();
-    if (!FirebaseAuth.instance.currentUser!.emailVerified) {
+    if (!FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser!.emailVerified) {
       throw StateError('Verify your existing sign-in email first.');
     }
     final data =
         (await db
-                .collection('users')
+                .collection(EvaluationFirebase.collectionPath('users'))
                 .doc(uid)
                 .get(const GetOptions(source: Source.server)))
             .data();
@@ -157,7 +158,7 @@ class ConnectService {
     });
     check();
     await batch.commit();
-    if (FirebaseAuth.instance.currentUser?.uid == uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid) {
       unawaited(
         SosPushService.notifyMessage(
           uid,

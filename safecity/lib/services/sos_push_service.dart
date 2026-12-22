@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -12,11 +13,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 class SosPushService with WidgetsBindingObserver {
   SosPushService._();
   static final _instance = SosPushService._();
-  static const _enabled = bool.fromEnvironment('SAFECITY_PUSH');
+  static const _enabled = !EvaluationFirebase.enabled && bool.fromEnvironment('SAFECITY_PUSH');
   static bool get _supported =>
       _enabled && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   static const _base = 'https://safecity-notifications.rf7901219.workers.dev';
-  static final _auth = FirebaseAuth.instance;
+  static final _auth = FirebaseAuth.instanceFor(app: EvaluationFirebase.app);
   static final _fcm = FirebaseMessaging.instance;
   static Future<void> _queue = Future<void>.value();
   static bool _started = false;

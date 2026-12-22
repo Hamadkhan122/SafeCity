@@ -1,3 +1,4 @@
+import '../widgets/pakistan_map_backdrop.dart';
 import '../widgets/appearance_settings.dart';
 import '../theme/app_appearance.dart';
 import 'dart:async';
@@ -7,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/settings_service.dart';
+import '../services/accident_detection_service.dart';
 import '../services/route_demo_access.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
@@ -38,6 +40,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     AppSettings.liveLocationSharing,
     AppSettings.incidentAlerts,
     AppSettings.loadFailed,
+    AccidentDetectionService.status,
   ]);
 
   Future<void> _run(Future<void> Function() action) async {
@@ -183,15 +186,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
   });
 
   Future<void> _preview() async {
-    // Deliberately does NOT call AccidentDetectionService.showCheck(test:true).
-    // The demonstration has no access to contacts, SMS or SOS navigation.
-    await showDialog<void>(
+    await AccidentDetectionService.withoutDispatch(() => showDialog<void>(
       context: context,
       builder: (_) => Theme(
         data: _theme,
         child: _AccidentPreview(seconds: AppSettings.sosCountdown.value),
       ),
-    );
+    ));
+  }
+
+  Future<void> _sensorTest() async {
+    await AccidentDetectionService.withoutDispatch(() => showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Motion sensor test'),
+        content: AnimatedBuilder(
+          animation: Listenable.merge([
+            AccidentDetectionService.status,
+            AccidentDetectionService.latestG,
+          ]),
+          builder: (context, _) {
+            final reading = AccidentDetectionService.latestG.value;
+            final threshold = AccidentDetectionService
+                .thresholdsG[AppSettings.sensitivity.value];
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(AccidentDetectionService.status.value),
+                const SizedBox(height: 10),
+                Text(reading == null ? '— g' : '${reading.toStringAsFixed(2)} g',
+                    style: Theme.of(context).textTheme.headlineMedium),
+                Text('Selected impact threshold: ${threshold.toStringAsFixed(1)} g'),
+                const SizedBox(height: 12),
+                const Text('Gently move the phone to check live readings. Do not drop or strike it. No SOS can be sent from this test.'),
+              ],
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    ));
   }
 
   Future<void> _logout() => _run(() async {
@@ -259,7 +299,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Theme(
       data: theme,
       child: Scaffold(
-        backgroundColor: theme.scaffoldBackgroundColor,
+        backgroundColor: Colors.transparent,
         appBar: AppBar(
           backgroundColor: theme.scaffoldBackgroundColor,
           foregroundColor: _colors.onSurface,
@@ -285,7 +325,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(width: 6),
           ],
         ),
-        body: SafeArea(
+        body: PakistanMapBackdrop(
+          child: SafeArea(
           top: false,
           child: AnimatedBuilder(
             animation: _settings,
@@ -342,7 +383,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       AppColors.danger,
                       'Accident detection',
                       detection
-                          ? 'Enabled · ${AppSettings.sensitivityLabels[AppSettings.sensitivity.value]} sensitivity'
+                          ? '${AccidentDetectionService.status.value} · ${AppSettings.sensitivityLabels[AppSettings.sensitivity.value]}'
                           : 'Detect sudden impacts while the app is active',
                       detection,
                       enabled ? _changeDetection : null,
@@ -357,6 +398,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             .value],
                         enabled ? _changeSensitivity : null,
                       ),
+                    _tile(
+                      Icons.sensors,
+                      AppColors.primary,
+                      'Motion sensor test',
+                      'Live readings · automatic SOS blocked',
+                      enabled ? _sensorTest : null,
+                    ),
                     _tile(
                       Icons.play_circle_outline,
                       AppColors.primary,
@@ -517,6 +565,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               );
             },
           ),
+          ),
         ),
       ),
     );
@@ -606,6 +655,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   );
   Widget _group(List<Widget> children) => Card(
+    color: _colors.surface.withValues(alpha: .76),
     clipBehavior: Clip.antiAlias,
     child: Column(
       children: [

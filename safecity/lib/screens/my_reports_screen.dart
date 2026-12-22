@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 import 'package:flutter/material.dart';
@@ -82,8 +84,6 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   late final Stream<User?> _authStream;
 
   static const _filters = ['All', 'Verified', 'Rejected'];
-  Color get _surface =>
-      _dark ? const Color(0xff0B1425) : const Color(0xffF3F6FB);
   Color get _card => _dark ? const Color(0xff142238) : Colors.white;
   Color get _ink => _dark ? const Color(0xffF1F5F9) : const Color(0xff081B35);
   Color get _muted => _dark ? const Color(0xffB1C2D8) : const Color(0xff52647B);
@@ -93,7 +93,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   @override
   void initState() {
     super.initState();
-    _authStream = FirebaseAuth.instance.authStateChanges();
+    _authStream = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges();
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> _streamFor(String uid) {
@@ -109,18 +109,18 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
 
   Query<Map<String, dynamic>> _reportsQuery(String uid) => FirebaseFirestore
       .instance
-      .collection('reports')
+      .collection(EvaluationFirebase.collectionPath('reports'))
       .where('userId', isEqualTo: uid)
       .orderBy('createdAt', descending: true);
 
   Future<void> _refreshReports(String uid) async {
-    if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
     try {
       await _reportsQuery(uid)
           .get(const GetOptions(source: Source.server))
           .timeout(const Duration(seconds: 12));
     } catch (_) {
-      if (mounted && FirebaseAuth.instance.currentUser?.uid == uid) {
+      if (mounted && FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
@@ -159,7 +159,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   }) => Container(
     padding: padding,
     decoration: BoxDecoration(
-      color: _card,
+      color: _card.withValues(alpha: .76),
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: _line),
     ),
@@ -289,7 +289,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
         : categoryColor;
     final statusColor = _statusColor(status);
     return Material(
-      color: _card,
+      color: _card.withValues(alpha: .76),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(color: _line),
@@ -504,7 +504,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
     return Theme(
       data: theme,
       child: Scaffold(
-        backgroundColor: _surface,
+        backgroundColor: Colors.transparent,
         appBar: AppBar(
           backgroundColor: _card,
           foregroundColor: _ink,
@@ -541,24 +541,26 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
             const SizedBox(width: 6),
           ],
         ),
-        body: SafeArea(
-          top: false,
-          child: StreamBuilder<User?>(
-            stream: _authStream,
-            initialData: FirebaseAuth.instance.currentUser,
-            builder: (context, snapshot) {
-              final uid = snapshot.data?.uid;
-              if (uid == null) {
-                _reportsStream = null;
-                _streamUid = null;
-                return _empty(
-                  Icons.lock_outline,
-                  'Sign in required',
-                  'Please log in to view your reports.',
-                );
-              }
-              return _reports(uid);
-            },
+        body: PakistanMapBackdrop(
+          child: SafeArea(
+            top: false,
+            child: StreamBuilder<User?>(
+              stream: _authStream,
+              initialData: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser,
+              builder: (context, snapshot) {
+                final uid = snapshot.data?.uid;
+                if (uid == null) {
+                  _reportsStream = null;
+                  _streamUid = null;
+                  return _empty(
+                    Icons.lock_outline,
+                    'Sign in required',
+                    'Please log in to view your reports.',
+                  );
+                }
+                return _reports(uid);
+              },
+            ),
           ),
         ),
       ),

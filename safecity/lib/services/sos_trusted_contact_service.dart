@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -18,7 +19,7 @@ class SosTrustedContactService {
     required String contactUid,
     required String phone,
   }) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     final number = _phone(phone);
 
     if (uid == null ||
@@ -40,7 +41,7 @@ class SosTrustedContactService {
 
     final prefs = await SharedPreferences.getInstance();
 
-    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
       throw StateError('Account changed');
     }
 
@@ -55,7 +56,7 @@ class SosTrustedContactService {
   }
 
   static Future<String?> resolve(String? phone) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (uid == null || phone == null) return null;
 
@@ -90,7 +91,7 @@ class SosTrustedContactService {
         ownerUid: uid,
       ).timeout(const Duration(seconds: 5));
 
-      if (FirebaseAuth.instance.currentUser?.uid != uid) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
         return null;
       }
 
@@ -113,13 +114,13 @@ class SosTrustedContactService {
   }
 
   static Future<void> clear() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
 
     if (uid == null) return;
 
     final prefs = await SharedPreferences.getInstance();
 
-    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
       throw StateError('Account changed');
     }
 

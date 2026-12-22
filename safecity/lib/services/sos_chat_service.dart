@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 // SafeCity - Emergency Live Chat (inside the app)
 // =====================================================
 // Firestore:
@@ -28,10 +29,10 @@ import 'sos_email_contact_service.dart';
 class SosChatService {
   SosChatService._();
 
-  static final FirebaseFirestore _db = FirebaseFirestore.instance;
+  static final FirebaseFirestore _db = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
 
   static CollectionReference<Map<String, dynamic>> get chats =>
-      _db.collection("sos_chats_v2");
+      _db.collection(EvaluationFirebase.collectionPath('sos_chats_v2'));
 
   static String phoneKey(String phone) =>
       SosPhoneContactService.normalize(phone) ?? phone.trim();
@@ -41,12 +42,12 @@ class SosChatService {
 
   /// Return the current owner's active chat without implicitly ending an SOS.
   static Future<String?> activeChatId() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) return null;
     final q = await chats
         .where('ownerId', isEqualTo: uid)
         .get(const GetOptions(source: Source.server));
-    if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) {
       throw StateError('Account changed');
     }
     final active = q.docs.where((d) => d.data()['active'] == true).toList();
@@ -72,7 +73,7 @@ class SosChatService {
     String reason = 'SOS',
     bool resendAlert = false,
   }) async {
-    final me = FirebaseAuth.instance.currentUser;
+    final me = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser;
     final hasLocation = SosPolicy.validCoordinates(latitude, longitude);
     if (me == null ||
         (!hasLocation && (latitude != null || longitude != null))) {
@@ -86,7 +87,7 @@ class SosChatService {
       final contactUid = await SosEmailContactService.resolve(contactEmail);
       final storedPhone = normalized ?? contactPhone;
 
-      if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != me.uid) {
         throw StateError('Account changed');
       }
 
@@ -105,7 +106,7 @@ class SosChatService {
             'Open and end the previous emergency chat before changing chat contact',
           );
         }
-        if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
+        if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != me.uid) {
           throw StateError('Account changed');
         }
         if (current['contactUid'] == contactUid &&
@@ -137,13 +138,13 @@ class SosChatService {
         replacedPrivateId = existing;
       }
       final userDoc = await _db
-          .collection('users')
+          .collection(EvaluationFirebase.collectionPath('users'))
           .doc(me.uid)
           .get(const GetOptions(source: Source.server));
       final u = userDoc.data() ?? {};
       final myName = (u['fullName'] ?? me.email ?? 'SafeCity user').toString();
 
-      if (FirebaseAuth.instance.currentUser?.uid != me.uid) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != me.uid) {
         throw StateError('Account changed');
       }
       final ref = chats.doc();
@@ -238,7 +239,7 @@ class SosChatService {
     double? longitude,
     bool urgent = false,
   }) async {
-    final me = FirebaseAuth.instance.currentUser;
+    final me = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser;
     if (me == null || text.trim().isEmpty) {
       throw StateError('Message unavailable');
     }
@@ -250,7 +251,7 @@ class SosChatService {
     final msg = ref.collection('messages').doc();
     final hasContact = await _db.runTransaction<bool>((tx) async {
       final d = (await tx.get(ref)).data();
-      if (FirebaseAuth.instance.currentUser?.uid != me.uid ||
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != me.uid ||
           d == null ||
           d['active'] != true ||
           d['contactUid'] is! String ||
@@ -286,7 +287,7 @@ class SosChatService {
     double lng, {
     bool automatic = false,
   }) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null || !SosPolicy.validCoordinates(lat, lng)) {
       throw StateError('Invalid location update');
     }
@@ -294,7 +295,7 @@ class SosChatService {
     final ref = chats.doc(chatId);
     await _db.runTransaction((tx) async {
       final d = (await tx.get(ref)).data();
-      if (FirebaseAuth.instance.currentUser?.uid != uid ||
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid ||
           d == null ||
           d['active'] != true ||
           d['ownerId'] != uid) {
@@ -313,14 +314,14 @@ class SosChatService {
     String chatId, {
     String text = 'SOS ended — the user marked themselves safe.',
   }) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     if (uid == null) throw StateError('Sign in required');
     final ref = chats.doc(chatId);
     final msg = ref.collection('messages').doc();
     SmsService.stopLocationUpdates();
     final hasContact = await _db.runTransaction<bool>((tx) async {
       final d = (await tx.get(ref)).data();
-      if (FirebaseAuth.instance.currentUser?.uid != uid ||
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid ||
           d == null ||
           d['ownerId'] != uid) {
         throw StateError('Only the owner can end SOS');

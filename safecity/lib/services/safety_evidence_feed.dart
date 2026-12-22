@@ -1,3 +1,4 @@
+import 'report_evidence_source.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -10,7 +11,9 @@ import 'performance_service.dart';
 
 /// Screen-local live snapshot. Do not confuse missing data with zero reports.
 class SafetyEvidenceFeed extends ChangeNotifier {
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _reportsSub;
+  SafetyEvidenceFeed({this.samplePreview = false});
+  final bool samplePreview;
+  StreamSubscription<ReportEvidenceBatch>? _reportsSub;
   StreamSubscription<Map<String, IncidentVotes>?>? _votesSub;
   Timer? _timer;
   Timer? _initialDeadline;
@@ -94,21 +97,21 @@ class SafetyEvidenceFeed extends ChangeNotifier {
           "No confirmed report data yet. Check your connection and retry.";
       _publish();
     });
-    _reportsSub = FirebaseFirestore.instance
-        .collection('reports')
-        .snapshots(includeMetadataChanges: true)
+    _reportsSub = ReportEvidenceSource.watch(combinedPreview: samplePreview)
         .listen(
-          (snap) {
+          (batch) {
             if (_disposed || generation != _generation) return;
             _initialDeadline?.cancel();
-            reportsReady =
-                !snap.metadata.isFromCache && !snap.metadata.hasPendingWrites;
+            reportsReady = batch.confirmed;
             loading = false;
             reportsMessage = reportsReady
                 ? null
-                : 'Waiting for confirmed report data. Check your connection.';
+                : batch.message ??
+                    'Waiting for confirmed report data. Check your connection.';
             _raw = reportsReady
-                ? IncidentModel.listFromDocs(snap.docs)
+                ? batch.docs.map((doc) =>
+                    ReportEvidenceSource.modelFor(doc, combinedPreview: samplePreview))
+                      .whereType<IncidentModel>()
                       .where(
                         (i) =>
                             !i.isTest &&
@@ -156,7 +159,7 @@ class SafetyEvidenceFeed extends ChangeNotifier {
           'No confirmed clearance data yet. Retry or check connection.';
       _publish();
     });
-    _votesSub = IncidentStatusService.watchConfirmedVotes().listen(
+    _votesSub = IncidentStatusService.watchConfirmedVotes(samplePreview: samplePreview).listen(
       (votes) {
         if (_disposed || run != _clearanceRun) return;
         _votes = votes;

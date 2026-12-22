@@ -1,7 +1,29 @@
-/// Pure distance validation for local-only route simulation.
+import '../models/incident_model.dart';
+
+/// Pure distance and evidence validation for local-only route simulation.
 class RouteDemoPolicy {
   static const maxIncidents = 12;
   static const minDistance = 30.0;
+
+  /// A rehearsal must not mistake a real road-damage report for a local test.
+  /// Real navigation must never use a local or legacy test report.
+  static List<IncidentModel> routeEvidence(
+    Iterable<IncidentModel> incidents, {
+    required bool simulating,
+    bool allowSamplePreview = false,
+  }) => incidents.where((incident) {
+    return simulating
+        ? incident.isTest && incident.id.startsWith('local-test-')
+        : !incident.isTest && (!incident.isDemo || allowSamplePreview);
+  }).toList();
+
+  static String hazardLabel(IncidentModel incident, double metersAhead) {
+    final distance = metersAhead < 1000
+        ? '${metersAhead.round()} m'
+        : '${(metersAhead / 1000).toStringAsFixed(1)} km';
+    final prefix = incident.isTest ? 'TEST · ' : incident.isDemo ? 'SAMPLE · ' : '';
+    return '$prefix${incident.category} reported $distance ahead';
+  }
 
   /// Comma-separated meters, no duplicate, invalid or non-finite values.
   static List<double>? parseDistances(String text) {

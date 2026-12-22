@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 // SafeCity - Route Test tools (fake scenarios for testing / demo)
 // ===============================================================
 // Committee: "You can test with fake scenarios." These tools let the team
@@ -39,8 +40,8 @@ class RouteTestService {
     required double lng,
     String note = "",
   }) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    final ref = FirebaseFirestore.instance.collection("reports").doc();
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
+    final ref = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app).collection(EvaluationFirebase.collectionPath('reports')).doc();
     final id = "TEST-${DateTime.now().millisecondsSinceEpoch % 100000}";
     await ref.set({
       "reportId": id,

@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 import '../theme/app_theme.dart';
@@ -68,7 +70,7 @@ Widget _panel(
 }) => Container(
   padding: padding,
   decoration: BoxDecoration(
-    color: p.card,
+    color: p.card.withValues(alpha: .76),
     borderRadius: BorderRadius.circular(20),
     border: Border.all(color: p.line),
   ),
@@ -221,7 +223,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
   @override
   void initState() {
     super.initState();
-    _authStream = FirebaseAuth.instance.authStateChanges();
+    _authStream = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges();
     _loadPosition();
   }
 
@@ -247,19 +249,19 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     return _reportsStream!;
   }
 
-  Query<Map<String, dynamic>> _reportsQuery() => FirebaseFirestore.instance
-      .collection('reports')
+  Query<Map<String, dynamic>> _reportsQuery() => FirebaseFirestore.instanceFor(app: EvaluationFirebase.app)
+      .collection(EvaluationFirebase.collectionPath('reports'))
       .orderBy('createdAt', descending: true)
       .limit(500);
 
   Future<void> _refreshReports(String uid) async {
-    if (FirebaseAuth.instance.currentUser?.uid != uid) return;
+    if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != uid) return;
     try {
       await _reportsQuery()
           .get(const GetOptions(source: Source.server))
           .timeout(const Duration(seconds: 12));
     } catch (_) {
-      if (mounted && FirebaseAuth.instance.currentUser?.uid == uid) {
+      if (mounted && FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == uid) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
@@ -573,7 +575,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     final dist = _distance(d);
     final image = (d['imageUrl'] ?? '').toString();
     return Material(
-      color: p.card,
+      color: p.card.withValues(alpha: .76),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(color: p.line),
@@ -789,7 +791,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
     return Theme(
       data: p.theme,
       child: Scaffold(
-        backgroundColor: p.surface,
+        backgroundColor: Colors.transparent,
         appBar: _historyBar(
           p,
           'Incident History',
@@ -805,11 +807,12 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
             const SizedBox(width: 6),
           ],
         ),
-        body: SafeArea(
+        body: PakistanMapBackdrop(
+          child: SafeArea(
           top: false,
           child: StreamBuilder<User?>(
             stream: _authStream,
-            initialData: FirebaseAuth.instance.currentUser,
+            initialData: FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser,
             builder: (context, snapshot) {
               final uid = snapshot.data?.uid;
               if (uid == null) {
@@ -824,6 +827,7 @@ class _IncidentHistoryScreenState extends State<IncidentHistoryScreen> {
               }
               return _reports(p, uid);
             },
+          ),
           ),
         ),
       ),
@@ -926,12 +930,12 @@ class IncidentDetailScreen extends StatelessWidget {
         .toList();
     final failed = checks.where((c) => c['passed'] != true).toList();
     final ts = d['createdAt'];
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
     final canView = !_isRejected(status) || (uid != null && d['userId'] == uid);
     return Theme(
       data: p.theme,
       child: Scaffold(
-        backgroundColor: p.surface,
+        backgroundColor: Colors.transparent,
         appBar: _historyBar(
           p,
           'Incident Details',

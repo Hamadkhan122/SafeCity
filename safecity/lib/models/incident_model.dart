@@ -20,6 +20,9 @@ class IncidentModel {
   /// Fake incident created from the Route Test panel (testing only).
   final bool isTest;
 
+  /// Synthetic cloud fixture; never evidence of a real incident.
+  final bool isDemo;
+
   /// true = cleared / ended (see IncidentStatusService). Not stored in the
   /// report itself (reports are read-only); set at run time.
   final bool resolved;
@@ -39,6 +42,7 @@ class IncidentModel {
     this.createdAt,
     this.userId,
     this.isTest = false,
+    this.isDemo = false,
     this.resolved = false,
   });
 
@@ -59,11 +63,12 @@ class IncidentModel {
           createdAt: createdAt,
           userId: userId,
           isTest: isTest,
+          isDemo: isDemo,
           resolved: value,
         );
 
   /// Returns null if the doc has no usable coordinates.
-  static IncidentModel? tryFromDoc(DocumentSnapshot doc) {
+  static IncidentModel? tryFromDoc(DocumentSnapshot doc, {String? idOverride}) {
     final raw = doc.data();
     if (raw is! Map<String, dynamic>) return null;
     final data = raw;
@@ -83,7 +88,7 @@ class IncidentModel {
     final ts = data["createdAt"];
 
     return IncidentModel(
-      id: doc.id,
+      id: idOverride ?? doc.id,
       reportId: (data["reportId"] ?? "").toString(),
       category: (data["category"] ?? "Other").toString(),
       description: (data["description"] ?? "").toString(),
@@ -97,6 +102,7 @@ class IncidentModel {
       createdAt: ts is Timestamp ? ts.toDate() : null,
       userId: data["userId"]?.toString(),
       isTest: data["isTest"] == true,
+      isDemo: data["isDemo"] == true,
     );
   }
 

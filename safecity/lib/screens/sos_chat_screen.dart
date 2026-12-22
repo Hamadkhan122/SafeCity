@@ -1,3 +1,4 @@
+import '../services/evaluation_firebase.dart';
 import '../theme/app_appearance.dart';
 // SafeCity - Emergency Live Chat screen
 // Owner (person in danger) and their emergency contact chat in real time.
@@ -33,7 +34,7 @@ class SosChatScreen extends StatefulWidget {
 
 class _SosChatScreenState extends State<SosChatScreen> {
   final _textC = TextEditingController();
-  final _uid = FirebaseAuth.instance.currentUser?.uid;
+  final _uid = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid;
   StreamSubscription<Position>? _posSub;
   bool get _dark => Theme.of(context).brightness == Brightness.dark;
   bool _mapExpanded = false;
@@ -67,7 +68,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
     });
     AppSettings.liveLocationSharing.addListener(_onSharingChanged);
     AppSettings.loadFailed.addListener(_onSharingChanged);
-    _authSub = FirebaseAuth.instance.authStateChanges().listen((_) {
+    _authSub = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).authStateChanges().listen((_) {
       _syncLiveLocation();
       if (mounted) setState(() {});
     });
@@ -107,7 +108,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
 
   bool get _activeParticipant =>
       _uid != null &&
-      FirebaseAuth.instance.currentUser?.uid == _uid &&
+      FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid == _uid &&
       _chat['active'] == true &&
       _chat['participants'] is List &&
       (_chat['participants'] as List).contains(_uid);
@@ -325,7 +326,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
     try {
       await SosChatService.endChat(widget.chatId);
       if (mounted) setState(() => _endedConfirmed = true);
-      if (FirebaseAuth.instance.currentUser?.uid != _uid) {
+      if (FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != _uid) {
         return;
       }
       final accepted = await SmsService.sendSafe(phone, name);
@@ -428,7 +429,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
         }
         final c = snap.data!.data() ?? {};
         if (_uid == null ||
-            FirebaseAuth.instance.currentUser?.uid != _uid ||
+            FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser?.uid != _uid ||
             c['participants'] is! List ||
             !(c['participants'] as List).contains(_uid)) {
           _stopLiveLocation();
@@ -447,6 +448,7 @@ class _SosChatScreenState extends State<SosChatScreen> {
           c['longitude'],
         );
         return Scaffold(
+          backgroundColor: Colors.transparent,
           appBar: AppBar(
             backgroundColor: _dark
                 ? const Color(0xFF1E293B)
@@ -572,6 +574,8 @@ class _SosChatScreenState extends State<SosChatScreen> {
   );
 
   Widget _unavailable(bool loading, {bool accessDenied = false}) => Scaffold(
+
+    backgroundColor: Colors.transparent,
     appBar: AppBar(title: const Text('Emergency chat')),
     body: Center(
       child: Padding(

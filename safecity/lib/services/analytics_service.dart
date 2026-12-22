@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,7 +32,7 @@ class AnalyticsService {
   static final busy = ValueNotifier<bool>(false);
 
   static bool get supported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !EvaluationFirebase.enabled && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   static FirebaseAnalytics get _analytics => FirebaseAnalytics.instance;
 

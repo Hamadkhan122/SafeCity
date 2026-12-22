@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 import '../widgets/labeled_choice.dart';
 import '../theme/app_appearance.dart';
 import '../services/performance_service.dart';
@@ -34,8 +36,8 @@ class ReportScreen extends StatefulWidget {
 }
 
 class _ReportScreenState extends State<ReportScreen> {
-  final FirebaseFirestore firestore = FirebaseFirestore.instance;
-  final FirebaseAuth auth = FirebaseAuth.instance;
+  final FirebaseFirestore firestore = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
+  final FirebaseAuth auth = FirebaseAuth.instanceFor(app: EvaluationFirebase.app);
   final ImagePicker picker = ImagePicker();
   final TextEditingController descriptionController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
@@ -415,7 +417,7 @@ class _ReportScreenState extends State<ReportScreen> {
   }
 
   Future<String> _generateReportId() async {
-    final counterRef = firestore.collection("meta").doc("counters");
+    final counterRef = firestore.collection(EvaluationFirebase.collectionPath('meta')).doc("counters");
 
     return firestore.runTransaction<String>((transaction) async {
       final snapshot = await transaction.get(counterRef);
@@ -543,7 +545,7 @@ class _ReportScreenState extends State<ReportScreen> {
       step(3);
       // Preserve the existing Firestore schema. Do not time out a write that
       // may still commit later and then automatically submit a second copy.
-      final savedReport = await firestore.collection('reports').add({
+      final savedReport = await firestore.collection(EvaluationFirebase.collectionPath('reports')).add({
         'reportId': reportId,
         'category': category,
         'description': description,
@@ -934,7 +936,7 @@ class _ReportScreenState extends State<ReportScreen> {
     width: double.infinity,
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: _cardColor,
+      color: _cardColor.withValues(alpha: .76),
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: _border),
     ),
@@ -1494,7 +1496,7 @@ class _ReportScreenState extends State<ReportScreen> {
       child: PopScope(
         canPop: !loading,
         child: Scaffold(
-          backgroundColor: _surface,
+          backgroundColor: Colors.transparent,
           appBar: AppBar(
             elevation: 0,
             backgroundColor: _cardColor,
@@ -1546,7 +1548,8 @@ class _ReportScreenState extends State<ReportScreen> {
               const SizedBox(width: 6),
             ],
           ),
-          body: SafeArea(
+          body: PakistanMapBackdrop(
+            child: SafeArea(
             top: false,
             bottom: false,
             child: SingleChildScrollView(
@@ -1614,6 +1617,7 @@ class _ReportScreenState extends State<ReportScreen> {
                   ),
                 ),
               ),
+            ),
             ),
           ),
           bottomNavigationBar: keyboardOpen && !loading

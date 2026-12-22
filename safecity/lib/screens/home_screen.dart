@@ -1,3 +1,5 @@
+import '../services/evaluation_firebase.dart';
+import '../services/sample_incident_data.dart';
 import '../theme/app_appearance.dart';
 // SafeCity UI phase 2
 import 'dart:async';
@@ -16,6 +18,7 @@ import 'notification_screen.dart';
 import 'my_reports_screen.dart';
 import 'incident_history_screen.dart';
 import 'safetyscore_screen.dart';
+import 'combined_demo_screen.dart';
 import '../services/safety_score_service.dart';
 import '../models/notification_model.dart';
 import '../services/notification_service.dart';
@@ -26,6 +29,7 @@ import '../services/settings_service.dart';
 import '../models/incident_model.dart';
 import '../services/incident_status_service.dart';
 import '../widgets/brand_logo.dart';
+import '../widgets/pakistan_map_backdrop.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../services/sos_push_navigation.dart';
 import '../services/analytics_service.dart';
@@ -38,8 +42,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
-  final User? user = FirebaseAuth.instance.currentUser;
-  final FirebaseFirestore firestore = FirebaseFirestore.instance;
+  final User? user = FirebaseAuth.instanceFor(app: EvaluationFirebase.app).currentUser;
+  final FirebaseFirestore firestore = FirebaseFirestore.instanceFor(app: EvaluationFirebase.app);
   final NotificationService notificationService = NotificationService();
 
   int currentIndex = 0;
@@ -187,7 +191,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
   Color get _muted => _colors.onSurfaceVariant;
   Color get _ink => _colors.onSurface;
-  Color get _surface => Theme.of(context).scaffoldBackgroundColor;
+  static const _heroNavy = Color(0xff0B1E35);
+  static const _heroMuted = Color(0xffB9C9DD);
+  static const _heroLink = Color(0xffA5C9FA);
+
+  Widget _heroPanel({required Widget child, bool showMap = false}) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: _heroNavy,
+      borderRadius: BorderRadius.circular(24),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: showMap
+        ? PakistanMapBackdrop(darkSurface: true, child: child)
+        : child,
+  );
+
+  Widget _heroAction({
+    required VoidCallback onPressed,
+    required String label,
+  }) => TextButton(
+    onPressed: onPressed,
+    style: TextButton.styleFrom(
+      foregroundColor: _heroLink,
+      minimumSize: const Size(48, 48),
+    ),
+    child: Text(label),
+  );
   Position? _lastPosition;
   bool _locating = false;
   bool _locationCached = false;
@@ -337,7 +368,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _votesError = false;
     });
     _reportsSub = firestore
-        .collection('reports')
+        .collection(EvaluationFirebase.collectionPath('reports'))
         .snapshots(includeMetadataChanges: true)
         .listen(
           (snapshot) {
@@ -346,7 +377,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final recent = <Map<String, dynamic>>[];
             for (final doc in snapshot.docs) {
               final data = doc.data();
-              if (!SafetyScoreService.isPublicReport(data) ||
+              if ((!EvaluationFirebase.enabled &&
+                      !SampleIncidentData.belongsTo(data, sample: false)) ||
+                  !SafetyScoreService.isPublicReport(data) ||
                   data['isTest'] == true) {
                 continue;
               }
@@ -572,7 +605,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     width: double.infinity,
     padding: padding,
     decoration: BoxDecoration(
-      color: _colors.surface,
+      color: _colors.surface.withValues(alpha: .76),
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: _colors.outlineVariant),
     ),
@@ -586,7 +619,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Color color,
     VoidCallback tap,
   ) => Material(
-    color: _colors.surface,
+    color: _colors.surface.withValues(alpha: .76),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(18),
       side: BorderSide(color: _colors.outlineVariant),
@@ -641,69 +674,86 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ],
   );
 
-  Widget _header() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          const BrandLogo(size: 40),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'SafeCity',
-              style: Theme.of(
-                context,
-              ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+  Widget _header() => _heroPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const BrandLogo(size: 40),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'SafeCity',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
             ),
-          ),
-          IconButton(
-            tooltip: 'Change app theme',
-            onPressed: () => AppAppearance.toggle(context),
-            icon: Icon(
-              Theme.of(context).brightness == Brightness.dark
-                  ? Icons.light_mode_outlined
-                  : Icons.dark_mode_outlined,
+            IconButton(
+              tooltip: 'Change app theme',
+              color: Colors.white,
+              onPressed: () => AppAppearance.toggle(context),
+              icon: Icon(
+                Theme.of(context).brightness == Brightness.dark
+                    ? Icons.light_mode_outlined
+                    : Icons.dark_mode_outlined,
+              ),
             ),
-          ),
-          NotificationBadge(notificationService: notificationService),
-        ],
-      ),
-      const SizedBox(height: 18),
-      Text(greeting, style: TextStyle(color: _muted, fontSize: 14)),
-      StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: _profileStream,
-        builder: (context, snap) {
-          final name = (snap.data?.data()?['fullName'] ?? '').toString().trim();
-          return Text(
-            name.isNotEmpty ? name : (user?.email ?? 'SafeCity User'),
-            style: Theme.of(
-              context,
-            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-          );
-        },
-      ),
-      const SizedBox(height: 4),
-      Text(currentDate(), style: TextStyle(color: _muted, fontSize: 12)),
-    ],
+            Theme(
+              data: ThemeData.dark(useMaterial3: true).copyWith(
+                colorScheme: const ColorScheme.dark(
+                  surface: _heroNavy,
+                  surfaceContainerHighest: Color(0xff243950),
+                  onSurface: Colors.white,
+                ),
+              ),
+              child: NotificationBadge(
+                notificationService: notificationService,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Text(greeting, style: TextStyle(color: _heroMuted, fontSize: 14)),
+        StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: _profileStream,
+          builder: (context, snap) {
+            final name = (snap.data?.data()?['fullName'] ?? '')
+                .toString()
+                .trim();
+            return Text(
+              name.isNotEmpty ? name : (user?.email ?? 'SafeCity User'),
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(currentDate(), style: TextStyle(color: _heroMuted, fontSize: 12)),
+      ],
+    ),
   );
 
   late final Stream<DocumentSnapshot<Map<String, dynamic>>>? _profileStream =
       user == null
       ? null
-      : firestore.collection('users').doc(user!.uid).snapshots();
+      : firestore.collection(EvaluationFirebase.collectionPath('users')).doc(user!.uid).snapshots();
 
   Widget _safetyCard() {
     final result = _displayAreaSafety;
     final provisional = _votesError || _votes == null;
     final color = result == null
-        ? _muted
+        ? _heroMuted
         : provisional
-        ? _warningInk
+        ? const Color(0xffFCD34D)
         : switch (result.level) {
-            SafetyLevel.safe => _successInk,
-            SafetyLevel.moderate => _warningInk,
-            SafetyLevel.unsafe =>
-              _isDark ? const Color(0xffFCA5A5) : const Color(0xffB91C1C),
+            SafetyLevel.safe => const Color(0xff34D6A2),
+            SafetyLevel.moderate => const Color(0xffFCD34D),
+            SafetyLevel.unsafe => const Color(0xffFCA5A5),
           };
     final message = _reportsError
         ? 'Could not load incident reports.'
@@ -714,48 +764,103 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : _reports == null
         ? 'Loading incident data...'
         : 'Refresh your location for an updated score.';
-    return _panel(
-      padding: const EdgeInsets.all(14),
+    return _heroPanel(
+      showMap: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Area safety score',
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+          Row(
+            children: [
+              const Icon(Icons.shield_outlined, color: _heroLink),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Area Safety Score',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 2),
           Text(
             '1 km radius · Report-based estimate',
-            style: TextStyle(color: _muted, fontSize: 12),
+            style: TextStyle(color: _heroMuted, fontSize: 12),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 16),
           if (result != null) ...[
-            Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            Row(
               children: [
-                Text(
-                  '${result.score}/100',
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
+                Semantics(
+                  label: 'Safety score ${result.score} out of 100',
+                  excludeSemantics: true,
+                  child: SizedBox(
+                    width: 100,
+                    height: 100,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        CircularProgressIndicator(
+                          value: result.score / 100,
+                          strokeWidth: 7,
+                          backgroundColor: Colors.white24,
+                          color: color,
+                        ),
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${result.score}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 30,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const Text(
+                                    '/ 100',
+                                    style: TextStyle(color: _heroMuted),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                Text(
-                  provisional ? 'Estimated score' : result.label,
-                  style: TextStyle(color: color, fontWeight: FontWeight.w700),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        provisional ? 'Estimated score' : result.label,
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '${result.incidentCount} distinct incidents counted in score',
+                        style: const TextStyle(color: _heroMuted, fontSize: 12),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              '${result.incidentCount} distinct incidents counted in score',
-              style: TextStyle(color: _muted, fontSize: 12),
-            ),
+            const SizedBox(height: 6),
             if (provisional)
               Text(
                 'Clearance status unavailable. Provisional estimate.',
@@ -770,28 +875,68 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 fontSize: 18,
               ),
             ),
-            Text(message, style: TextStyle(color: _muted)),
+            Text(message, style: TextStyle(color: _heroMuted)),
           ],
           const SizedBox(height: 4),
           Text(
             'Based on available reports, not a guarantee of safety.',
-            style: TextStyle(color: _muted, fontSize: 12),
+            style: TextStyle(color: _heroMuted, fontSize: 12),
           ),
           Wrap(
             spacing: 8,
             children: [
-              _homeLink(
+              _heroAction(onPressed: () => _goToTab(1), label: 'Live map'),
+              _heroAction(
                 onPressed: () => _open(const SafetyScoreScreen()),
-                child: const Text('Safety details'),
+                label: 'Safety details',
               ),
               if (_reportsError || _votesError)
-                _homeLink(onPressed: _refreshHome, child: const Text('Retry')),
+                _heroAction(onPressed: _refreshHome, label: 'Retry'),
             ],
           ),
         ],
       ),
     );
   }
+
+  Widget _emergencyCard() => Material(
+    color: const Color(0xffB91C1C),
+    borderRadius: BorderRadius.circular(22),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(22),
+      onTap: () => unawaited(_openSos()),
+      child: const Padding(
+        padding: EdgeInsets.all(18),
+        child: Row(
+          children: [
+            Icon(Icons.sos, color: Colors.white, size: 32),
+            SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Emergency SOS',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'Open emergency assistance',
+                    style: TextStyle(color: Color(0xffFECACA)),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right, color: Colors.white),
+          ],
+        ),
+      ),
+    ),
+  );
 
   Widget _locationCard() {
     final p = _lastPosition;
@@ -875,7 +1020,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
-        color: _colors.surface,
+        color: _colors.surface.withValues(alpha: .76),
         borderRadius: BorderRadius.circular(18),
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
@@ -973,8 +1118,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _homeBody() => Stack(
     children: [
-      ColoredBox(
-        color: _surface,
+      PakistanMapBackdrop(
         child: SafeArea(
           child: RefreshIndicator(
             onRefresh: _refreshHome,
@@ -993,6 +1137,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       _locationCard(),
                       const SizedBox(height: 14),
                       _safetyCard(),
+                      if (SampleIncidentData.combinedPreviewEnabled &&
+                          !EvaluationFirebase.enabled && user != null) ...[
+                        const SizedBox(height: 14),
+                        const CombinedDemoPanel(compact: true),
+                      ],
+                      const SizedBox(height: 14),
+                      _emergencyCard(),
                       const SizedBox(height: 18),
                       _section('Quick actions'),
                       const SizedBox(height: 12),
@@ -1254,6 +1405,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 Icons.shield_outlined,
                 const SafetyScoreScreen(),
               ),
+              if (SampleIncidentData.combinedPreviewEnabled &&
+                  !EvaluationFirebase.enabled && user != null)
+                _moreLink(
+                  'Combined demo · real + sample',
+                  Icons.science_outlined,
+                  const CombinedDemoScreen(),
+                ),
               _moreLink(
                 'Incident history',
                 Icons.history,
@@ -1296,7 +1454,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       child: IndexedStack(
         index: currentIndex,
         children: [
-          homeBody,
+          TickerMode(enabled: currentIndex == 0, child: homeBody),
           tab(
             1,
             () => MapScreen(
@@ -1315,9 +1473,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               heatmapRequest: _mapLayerRequest,
             ),
           ),
-          tab(2, () => const ReportScreen()),
+          TickerMode(
+            enabled: currentIndex == 2,
+            child: tab(2, () => const ReportScreen()),
+          ),
           const SizedBox.shrink(), // SOS opens a dedicated route.
-          tab(4, _moreBody),
+          TickerMode(
+            enabled: currentIndex == 4,
+            child: tab(4, () => PakistanMapBackdrop(child: _moreBody())),
+          ),
         ],
       ),
     );
@@ -1332,7 +1496,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       value: (_isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
           .copyWith(statusBarColor: Colors.transparent),
       child: Scaffold(
-        backgroundColor: _surface,
+        backgroundColor: Colors.transparent,
         body: _buildTabs(_homeBody()),
         bottomNavigationBar: PremiumBottomNav(
           currentIndex: currentIndex,

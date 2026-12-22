@@ -418,7 +418,8 @@ class SafetyScoreService {
       List<IncidentModel>? home;
       for (final g in groups) {
         final f = g.first;
-        if (f.category != inc.category) continue;
+        // A synthetic report can never corroborate a real incident.
+        if (f.category != inc.category || f.isDemo != inc.isDemo) continue;
         final dt = (f.createdAt ?? DateTime.now())
             .difference(inc.createdAt ?? DateTime.now())
             .abs();

@@ -1,3 +1,4 @@
+import 'evaluation_firebase.dart';
 import 'dart:async';
 
 import 'package:firebase_performance/firebase_performance.dart';
@@ -26,7 +27,7 @@ class PerformanceService {
   static int _consentVersion = 0;
 
   static bool get supported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !EvaluationFirebase.enabled && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   static bool get ready => supported && _initialized;
 

@@ -1,3 +1,6 @@
+import '../services/evaluation_firebase.dart';
+import '../services/sample_incident_data.dart';
+import '../services/report_evidence_source.dart';
 import '../theme/app_appearance.dart';
 import '../services/performance_service.dart';
 import 'dart:async';
@@ -8,7 +11,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_polyline_points/flutter_polyline_points.dart';
 
 import '../services/places_service.dart';
@@ -73,6 +75,7 @@ class MapScreen extends StatefulWidget {
   final String dashboardLocationMessage;
   final Future<void> Function()? refreshDashboardLocation;
   final bool active;
+  final bool samplePreview;
 
   /// A positive request opens Heatmap; a negative request opens live routes.
   final int heatmapRequest;
@@ -92,6 +95,7 @@ class MapScreen extends StatefulWidget {
     this.dashboardLocationMessage = 'Location unavailable',
     this.refreshDashboardLocation,
     this.active = true,
+    this.samplePreview = false,
     this.heatmapRequest = 0,
   });
 
@@ -104,16 +108,15 @@ class _MapScreenState extends State<MapScreen> {
 
   GoogleMapController? mapController;
 
-  final FirebaseFirestore firestore = FirebaseFirestore.instance;
   final PlacesService placesService = PlacesService();
   final DirectionsService directionsService = DirectionsService();
 
-  StreamSubscription<QuerySnapshot>? _incidentSub;
+  StreamSubscription<ReportEvidenceBatch>? _incidentSub;
   StreamSubscription<Position>? _navigationSub;
 
   Position? currentPosition;
 
-  List<QueryDocumentSnapshot> incidentDocs = [];
+  List<ReportDoc> incidentDocs = [];
   String selectedFilter = "All";
 
   Set<Marker> incidentMarkers = {};
@@ -226,7 +229,9 @@ class _MapScreenState extends State<MapScreen> {
   DateTime _lastAutoReroute = DateTime(2000);
   bool testMode = false;
 
-  bool get _allowRouteTests => RouteDemoAccess.enabled;
+  bool get _allowRouteTests => !widget.samplePreview && RouteDemoAccess.enabled;
+  static const _sampleOrigin =
+      LatLng(SampleIncidentData.latitude, SampleIncidentData.longitude);
 
   bool _reportsReady = false;
   bool _clearanceAvailable = false;
@@ -283,7 +288,9 @@ class _MapScreenState extends State<MapScreen> {
     _loadCustomIcons();
     unawaited(_loadNightMapStyle());
     _listenIncidents();
-    if (_usesDashboard) {
+    if (widget.samplePreview) {
+      // Sample origin is fixed; never substitute it for GPS.
+    } else if (_usesDashboard) {
       _syncDashboardPosition();
     } else {
       unawaited(getCurrentLocation());
@@ -449,18 +456,14 @@ class _MapScreenState extends State<MapScreen> {
   // Realtime Firestore incidents
   // ===============================
   void _listenIncidents() {
-    _incidentSub = firestore
-        .collection("reports")
-        .snapshots(includeMetadataChanges: true)
+    _incidentSub = ReportEvidenceSource.watch(combinedPreview: widget.samplePreview)
         .listen(
-          (snapshot) {
+          (batch) {
             if (!mounted) return;
 
-            _reportsReady =
-                !snapshot.metadata.isFromCache &&
-                !snapshot.metadata.hasPendingWrites;
+            _reportsReady = batch.confirmed;
 
-            final docs = snapshot.docs.where((doc) {
+            final docs = batch.docs.where((doc) {
               final data = doc.data();
 
               if (data['isTest'] == true) {
@@ -486,7 +489,7 @@ class _MapScreenState extends State<MapScreen> {
             final models = <IncidentModel>[];
             for (final doc in docs) {
               try {
-                final model = IncidentModel.tryFromDoc(doc);
+                final model = ReportEvidenceSource.modelFor(doc, combinedPreview: widget.samplePreview);
                 if (model != null &&
                     model.latitude.isFinite &&
                     model.longitude.isFinite &&
@@ -509,14 +512,22 @@ class _MapScreenState extends State<MapScreen> {
 
             setState(() {
               _reportsReady = false;
+              if (widget.samplePreview) {
+                incidentDocs = [];
+                _rawIncidents = [];
+              }
               _resetProposal();
               areaSafety = null;
             });
-            _rescoreRoutes();
+            if (widget.samplePreview) {
+              _applyIncidentStatus();
+            } else {
+              _rescoreRoutes();
+            }
           },
         );
 
-    _votesSub = IncidentStatusService.watchConfirmedVotes().listen(
+    _votesSub = IncidentStatusService.watchConfirmedVotes(samplePreview: widget.samplePreview).listen(
       (votes) {
         if (!mounted) return;
 
@@ -540,10 +551,14 @@ class _MapScreenState extends State<MapScreen> {
 
   /// Raw reports + answers -> incidents with active / cleared status.
   void _applyIncidentStatus() {
-    incidents = IncidentStatusService.applyStatus([
+    final evidence = <IncidentModel>[
       ..._rawIncidents,
       if (_allowRouteTests) ..._localTestIncidents,
-    ], _votes);
+    ];
+    // Match the combined dashboard/heatmap conservative provisional score.
+    incidents = widget.samplePreview && !_clearanceAvailable
+        ? evidence
+        : IncidentStatusService.applyStatus(evidence, _votes);
     _clearedIds = {
       for (final i in _rawIncidents)
         if (_clearanceAvailable &&
@@ -578,14 +593,17 @@ class _MapScreenState extends State<MapScreen> {
       final filtered = <Map<String, dynamic>>[];
 
       for (var doc in incidentDocs) {
-        final data = doc.data() as Map<String, dynamic>;
+        final data = doc.data();
         if (data["latitude"] == null || data["longitude"] == null) continue;
         // AIVE: Suspicious reports (and removed categories) are not shown.
         if (!SafetyScoreService.isPublicReport(data)) continue;
         if (selectedFilter != "All" && data["category"] != selectedFilter) {
           continue;
         }
-        filtered.add({...data, "_docId": doc.id});
+        filtered.add({
+          ...data,
+          "_docId": ReportEvidenceSource.idFor(doc, combinedPreview: widget.samplePreview),
+        });
       }
 
       final cellSize = _gridCellSizeForZoom(currentZoom);
@@ -611,7 +629,11 @@ class _MapScreenState extends State<MapScreen> {
           final lng = (data["longitude"] as num).toDouble();
           // Cleared by people's answers -> green "safe again" marker.
           final cleared = _clearedIds.contains(data["_docId"]);
-          final icon = cleared
+          final synthetic = widget.samplePreview && SampleIncidentData.isSample(data);
+          final title = '${widget.samplePreview ? (synthetic ? "SAMPLE · " : "REAL · ") : ""}${data["category"] ?? "Incident"}';
+          final icon = synthetic
+              ? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueViolet)
+              : cleared
               ? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen)
               : await getIncidentIcon(data["category"] ?? "");
 
@@ -623,14 +645,12 @@ class _MapScreenState extends State<MapScreen> {
               icon: icon,
               alpha: cleared ? 0.85 : 1.0,
               infoWindow: InfoWindow(
-                title: cleared
-                    ? "Cleared: ${data["category"]} (safe again)"
-                    : data["category"],
+                title: cleared ? 'Cleared: $title' : title,
                 snippet: data["description"],
               ),
               onTap: () => _showLocationSheet(
                 LatLng(lat, lng),
-                (data["category"] ?? "Incident").toString(),
+                title,
                 (data["description"] ?? data["address"] ?? "").toString(),
               ),
             ),
@@ -663,7 +683,7 @@ class _MapScreenState extends State<MapScreen> {
                     group
                         .map(
                           (item) =>
-                              '${item["category"] ?? "Incident"}: ${item["description"] ?? ""}',
+                              '${widget.samplePreview && SampleIncidentData.isSample(item) ? "SAMPLE · " : ""}${item["category"] ?? "Incident"}: ${item["description"] ?? ""}',
                         )
                         .join('\n'),
                   );
@@ -787,6 +807,10 @@ class _MapScreenState extends State<MapScreen> {
   // getCurrentLocation
   // ===============================
   Future<void> getCurrentLocation({bool userInitiated = false}) async {
+    if (widget.samplePreview) {
+      if (mounted && !_showHeatmap) moveCamera(_sampleOrigin, 15);
+      return;
+    }
     if (!mounted || _locating || isNavigating) return;
     if (_usesDashboard) {
       if (widget.dashboardLocating) return;
@@ -1295,17 +1319,24 @@ class _MapScreenState extends State<MapScreen> {
     bool quiet = false, // re-route while navigating: no camera jump / snack
   }) async {
     if (!mounted || _routeLoading) return false;
-    if (currentPosition == null ||
-        (!_locationFresh && !_simulating) ||
-        DateTime.now().difference(currentPosition!.timestamp) >
-            const Duration(minutes: 5)) {
+    if (widget.samplePreview && !_reportsReady) {
+      _mapSnack('Wait for both live and sample reports before comparing demo routes.');
+      return false;
+    }
+    if (!widget.samplePreview &&
+        (currentPosition == null ||
+          (!_locationFresh && !_simulating) ||
+          DateTime.now().difference(currentPosition!.timestamp) >
+              const Duration(minutes: 5))) {
       if (!quiet) {
         _mapSnack('Refresh your current location before getting directions.');
       }
       return false;
     }
     final request = ++_routeRequest;
-    final origin = currentPosition!;
+    final origin = widget.samplePreview
+        ? _sampleOrigin
+        : LatLng(currentPosition!.latitude, currentPosition!.longitude);
     setState(() {
       _routeLoading = true;
       if (!quiet && !isNavigating) {
@@ -1533,7 +1564,11 @@ class _MapScreenState extends State<MapScreen> {
     if (!mounted || _sheetOpen || isNavigating) return;
     _closeMapSearch();
     _sheetOpen = true;
-    final origin = currentPosition;
+    final origin = widget.samplePreview
+        ? _sampleOrigin
+        : currentPosition == null
+            ? null
+            : LatLng(currentPosition!.latitude, currentPosition!.longitude);
     final distance = origin == null
         ? null
         : Geolocator.distanceBetween(
@@ -1589,7 +1624,9 @@ class _MapScreenState extends State<MapScreen> {
                 ],
                 const SizedBox(height: 14),
                 Text(
-                  distance == null
+                  widget.samplePreview
+                      ? 'Demo route origin: COMSATS area · not for travel'
+                      : distance == null
                       ? 'Current location unavailable'
                       : '${(distance / 1000).toStringAsFixed(2)} km away (straight line)${_locationFresh ? "" : " · last known GPS"}',
                   style: TextStyle(color: _mapMuted),
@@ -1611,10 +1648,10 @@ class _MapScreenState extends State<MapScreen> {
                       );
                     },
                     icon: const Icon(Icons.directions_rounded),
-                    label: const Text('Get directions'),
+                    label: Text(widget.samplePreview ? 'Compare demo routes' : 'Get directions'),
                   ),
                 ),
-                if (phone != null && phone.isNotEmpty)
+                if (!widget.samplePreview && phone != null && phone.isNotEmpty)
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton.icon(
@@ -1666,6 +1703,16 @@ class _MapScreenState extends State<MapScreen> {
   void _recomputeAreaSafety() {
     if (!mounted) return;
 
+    if (widget.samplePreview) {
+      setState(() => areaSafety = _reportsReady
+          ? SafetyScoreService.scoreAt(
+              lat: _sampleOrigin.latitude,
+              lng: _sampleOrigin.longitude,
+              incidents: incidents,
+            )
+          : null);
+      return;
+    }
     final position = currentPosition;
 
     if (position == null ||
@@ -1857,6 +1904,7 @@ class _MapScreenState extends State<MapScreen> {
   // In-app navigation (Start / Cancel) — replaces external Google Maps launch
   // ===============================
   void startNavigation({bool simulate = false}) {
+    if (widget.samplePreview) return;
     if (simulate && !_allowRouteTests) return;
     if (isNavigating ||
         destinationLatLng == null ||
@@ -1949,26 +1997,35 @@ class _MapScreenState extends State<MapScreen> {
   List<List<double>> _routePts(int i) =>
       routeOptions[i].points.map((p) => [p.latitude, p.longitude]).toList();
 
-  List<IncidentModel> get _activeIncidents => incidents
-      .where(
-        (i) =>
-            !i.resolved &&
-            i.createdAt != null &&
-            !i.createdAt!.isAfter(
-              DateTime.now().add(const Duration(minutes: 1)),
-            ) &&
-            IncidentStatusService.isActive(i, _votes[i.id]) &&
-            SafetyScoreService.isPublicStatus(i.status) &&
-            SafetyScoreService.isSupportedCategory(i.category),
-      )
-      .toList();
+  List<IncidentModel> get _activeIncidents =>
+      RouteDemoPolicy.routeEvidence(
+            incidents,
+            simulating: _simulating && _allowRouteTests,
+            allowSamplePreview: widget.samplePreview || EvaluationFirebase.enabled,
+          )
+          .where(
+            (i) =>
+                !i.resolved &&
+                i.createdAt != null &&
+                !i.createdAt!.isAfter(
+                  DateTime.now().add(const Duration(minutes: 1)),
+                ) &&
+                IncidentStatusService.isActive(i, _votes[i.id]) &&
+                SafetyScoreService.isPublicStatus(i.status) &&
+                SafetyScoreService.isSupportedCategory(i.category),
+          )
+          .toList();
 
   RouteSafetyResult _scoreRoute({
     required List<List<double>> points,
     required List<IncidentModel> incidents,
   }) => SafetyScoreService.scoreRoute(
     points: points,
-    incidents: incidents,
+    incidents: RouteDemoPolicy.routeEvidence(
+      incidents,
+      simulating: _simulating && _allowRouteTests,
+      allowSamplePreview: widget.samplePreview || EvaluationFirebase.enabled,
+    ),
     activeHazards: _activeIncidents,
   );
 
@@ -2661,7 +2718,7 @@ class _MapScreenState extends State<MapScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                 child: Text(
-                  "Choose a route",
+                  widget.samplePreview ? 'Compare demo routes · not for travel' : 'Choose a route',
                   style: TextStyle(
                     color: _mapInk,
                     fontSize: 17,
@@ -2798,6 +2855,9 @@ class _MapScreenState extends State<MapScreen> {
         _mapSnackFloating("Simulation: destination reached.");
       }
     });
+    // Recompute against the isolated demo evidence as soon as simulation starts.
+    _rescoreRoutes();
+    _checkRouteHazard(force: true);
     setState(() {});
   }
 
@@ -2862,6 +2922,7 @@ class _MapScreenState extends State<MapScreen> {
       return;
     }
     final now = DateTime.now();
+    final category = _testCategory;
     for (var index = 0; index < points.length; index++) {
       final p = points[index];
       final id = 'local-test-${now.microsecondsSinceEpoch}-$index';
@@ -2869,7 +2930,7 @@ class _MapScreenState extends State<MapScreen> {
         IncidentModel(
           id: id,
           reportId: id,
-          category: _testCategory,
+          category: category,
           description: 'Local demo only',
           latitude: p.latitude,
           longitude: p.longitude,
@@ -2888,7 +2949,7 @@ class _MapScreenState extends State<MapScreen> {
     _applyIncidentStatus();
     _rebuildAllMarkers();
     _mapSnackFloating(
-      '${points.length} local TEST $_testCategory incident(s) added. Nothing uploaded.',
+      '${points.length} local TEST $category incident(s) added. Nothing uploaded.',
     );
   }
 
@@ -2991,7 +3052,7 @@ class _MapScreenState extends State<MapScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Local demo incidents only. No Firebase writes. Use while stationary.',
+                        'Simulation uses local hazards only. Real reports are not used for demo routing. No Firebase writes. Use while stationary.',
                         style: TextStyle(
                           color: colors.onSurfaceVariant,
                           fontSize: 12,
@@ -3528,7 +3589,7 @@ class _MapScreenState extends State<MapScreen> {
   Widget _mapSafetyOverlay() {
     if (!_reportsReady && (routeOptions.isNotEmpty || !_usesDashboard)) {
       return _mapNotice(
-        'Live safety data unavailable',
+        widget.samplePreview ? 'Combined data unavailable' : 'Live safety data unavailable',
         'Waiting for current incident reports.',
         icon: Icons.cloud_off_outlined,
       );
@@ -3578,13 +3639,14 @@ class _MapScreenState extends State<MapScreen> {
         : _clearanceAvailable;
 
     if (result == null ||
-        position == null ||
-        DateTime.now().difference(position.timestamp) >
-            const Duration(minutes: 5)) {
+        (!widget.samplePreview &&
+            (position == null ||
+                DateTime.now().difference(position.timestamp) >
+                    const Duration(minutes: 5)))) {
       return _mapNotice(
         'Area safety unavailable',
-        _usesDashboard && widget.dashboardLocationFresh
-            ? 'Waiting for current incident reports.'
+        widget.samplePreview || (_usesDashboard && widget.dashboardLocationFresh)
+            ? 'Waiting for confirmed incident reports.'
             : 'Refresh your GPS location to calculate a score.',
         icon: Icons.location_searching,
       );
@@ -3606,13 +3668,13 @@ class _MapScreenState extends State<MapScreen> {
     }
 
     return SafetyScoreCard(
-      title: 'Area Safety',
+      title: widget.samplePreview ? 'Combined demo score' : 'Area Safety',
       score: result.score,
       level: result.level,
       subtitle: '${result.incidentCount} incident(s) within 1 km',
       onTap: () => showSafetyDetailsSheet(
         context: context,
-        title: 'Safety around you',
+        title: widget.samplePreview ? 'Combined demo score' : 'Safety around you',
         result: result,
       ),
     );
@@ -3974,17 +4036,17 @@ class _MapScreenState extends State<MapScreen> {
   Widget _layerSelector() => DropdownButton<bool>(
     value: _heatmapMode,
     isExpanded: true,
-    items: const [
+    items: [
       DropdownMenuItem(
         value: false,
-        child: Text('Live incidents & safe routes'),
+        child: Text(widget.samplePreview ? 'Demo incidents & routes' : 'Live incidents & safe routes'),
       ),
-      DropdownMenuItem(value: true, child: Text('Risk heatmap')),
+      const DropdownMenuItem(value: true, child: Text('Risk heatmap')),
     ],
-    selectedItemBuilder: (_) => const [
+    selectedItemBuilder: (_) => [
       Align(
         alignment: Alignment.centerLeft,
-        child: Text('Live map', maxLines: 1, overflow: TextOverflow.ellipsis),
+        child: Text(widget.samplePreview ? 'Combined map' : 'Live map', maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
       Align(
         alignment: Alignment.centerLeft,
@@ -4179,6 +4241,7 @@ class _MapScreenState extends State<MapScreen> {
               child: const Text('Risk zones'),
             ),
           TextButton(onPressed: _fitHeatZones, child: const Text('Fit zones')),
+          if (!widget.samplePreview)
           TextButton(
             onPressed: () async {
               await getCurrentLocation(userInitiated: true);
@@ -4203,7 +4266,7 @@ class _MapScreenState extends State<MapScreen> {
             },
             child: const Text('My area'),
           ),
-          if (!_usesDashboard)
+          if (!_usesDashboard && !widget.samplePreview)
             _mapControl(
               icon: Icons.sos_rounded,
               tooltip: 'Emergency SOS',
@@ -4394,6 +4457,19 @@ class _MapScreenState extends State<MapScreen> {
             ],
           ),
         _mapSearchPanel(),
+        if (widget.samplePreview && !_searchActive &&
+            MediaQuery.viewInsetsOf(context).bottom == 0 &&
+            routeOptions.isEmpty)
+          TextButton.icon(
+            onPressed: _routeLoading || !_reportsReady
+                ? null
+                : () => unawaited(getDirections(
+                    destinationLat: 34.1728,
+                    destinationLng: 73.2267,
+                  )),
+            icon: const Icon(Icons.alt_route),
+            label: const Text('Compare COMSATS → Supply routes'),
+          ),
         if (!_searchActive && MediaQuery.viewInsetsOf(context).bottom == 0) ...[
           const SizedBox(height: 4),
           _mapSafetyOverlay(),
@@ -4454,9 +4530,11 @@ class _MapScreenState extends State<MapScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: _routeLoading ? null : startNavigation,
+                  onPressed: _routeLoading || widget.samplePreview
+                      ? null
+                      : startNavigation,
                   icon: const Icon(Icons.navigation_outlined),
-                  label: const Text('Start'),
+                  label: Text(widget.samplePreview ? 'Preview only' : 'Start'),
                 ),
               ),
             ],
@@ -4471,7 +4549,7 @@ class _MapScreenState extends State<MapScreen> {
           children: [
             _mapControl(
               icon: Icons.my_location_rounded,
-              tooltip: 'Refresh current location',
+              tooltip: widget.samplePreview ? 'Return to sample area' : 'Refresh current location',
               foreground: _mapColors.primary,
               onTap: () => unawaited(getCurrentLocation(userInitiated: true)),
             ),
@@ -4529,7 +4607,7 @@ class _MapScreenState extends State<MapScreen> {
                 ),
               ],
             ),
-            if (!_usesDashboard)
+            if (!_usesDashboard && !widget.samplePreview)
               _mapControl(
                 icon: Icons.sos_rounded,
                 tooltip: 'Emergency SOS',
@@ -4612,7 +4690,7 @@ class _MapScreenState extends State<MapScreen> {
                   current == null
                       ? distanceText
                       : "${progressAvailable ? '$remainingText left' : distanceText} · ${remainingSafety == null ? 'Remaining risk unavailable' : 'Estimated ${remainingSafety.score}/100'}"
-                            "${_simulating ? ' · SIMULATION' : ''}",
+                            "${_simulating ? ' · SIMULATION (local hazards only)' : ''}",
                   style: TextStyle(color: _mapMuted),
                 ),
               ],
@@ -4710,7 +4788,10 @@ class _MapScreenState extends State<MapScreen> {
                   child: Text(
                     h == null
                         ? 'Recalculating route'
-                        : '${h.incident.isTest ? "TEST · " : ""}${h.incident.category} reported ${h.metersAhead < 1000 ? "${h.metersAhead.round()} m" : "${(h.metersAhead / 1000).toStringAsFixed(1)} km"} ahead',
+                        : RouteDemoPolicy.hazardLabel(
+                            h.incident,
+                            h.metersAhead,
+                          ),
                     style: TextStyle(
                       color: _mapInk,
                       fontWeight: FontWeight.w800,
@@ -4891,7 +4972,7 @@ class _MapScreenState extends State<MapScreen> {
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: Colors.transparent,
       endDrawer: _showHeatmap
           ? null
           : LegendDrawer(
@@ -4912,7 +4993,9 @@ class _MapScreenState extends State<MapScreen> {
             : SystemUiOverlayStyle.dark,
         toolbarHeight: 52,
         title: Text(
-          _showHeatmap ? 'Risk heatmap' : 'Explore map',
+          widget.samplePreview
+              ? (_showHeatmap ? 'Combined heatmap' : 'Combined map')
+              : (_showHeatmap ? 'Risk heatmap' : 'Explore map'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -4953,6 +5036,16 @@ class _MapScreenState extends State<MapScreen> {
           builder: (context, constraints) {
             return Column(
               children: [
+                if (widget.samplePreview)
+                  const Material(
+                    color: Color(0xff854d0e),
+                    child: Padding(
+                      padding: EdgeInsets.all(7),
+                      child: Text('DEMO · Real + sample reports · not for live safety or travel',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white, fontSize: 12)),
+                    ),
+                  ),
                 if (!isNavigating)
                   ConstrainedBox(
                     constraints: BoxConstraints(
@@ -5005,7 +5098,9 @@ class _MapScreenState extends State<MapScreen> {
                         () => EagerGestureRecognizer(),
                       ),
                     },
-                    initialCameraPosition: currentPosition == null
+                    initialCameraPosition: widget.samplePreview
+                        ? const CameraPosition(target: _sampleOrigin, zoom: 15)
+                        : currentPosition == null
                         ? initialCamera
                         : CameraPosition(
                             target: LatLng(
